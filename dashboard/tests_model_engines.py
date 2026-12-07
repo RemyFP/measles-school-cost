@@ -12,13 +12,16 @@ def test_server_engines_share_output_structure(engine):
     params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
     res = run_server_engine(engine, params, [85.0, 90.0, 95.0], ABM_SETTINGS_DEFAULT,
                             n_reps=200, n_curves=20, seed=1)
-    rate_scen = [s for s in res["scenarios"] if s["role"] == "rate"]
+    base_group = res["scenarios"][0]["group"]
+    rate_scen = sorted([s for s in res["scenarios"] if s["group"] == base_group],
+                       key=lambda s: s["rate_index"])
     assert [s["vax_rate_pct"] for s in rate_scen] == [85.0, 90.0, 95.0]
     for s in res["scenarios"]:
         assert len(s["new_unvax"]) == len(s["new_vax"]) == 200
-    curves = np.asarray(res["curves"])
-    assert curves.shape == (20, params["sim_duration_days"] + 1)
-    assert len(res["curve_new_total"]) == 20
+        # curves for every scenario (the top graph can show any of them)
+        curves = np.asarray(s["curves"])
+        assert curves.shape == (20, params["sim_duration_days"] + 1)
+        assert len(s["curve_new_total"]) == 20
     assert len(res["timing"]["scenario_ms"]) == len(res["scenarios"])
     for s in res["scenarios"]:
         first, last = np.asarray(s["first_detect_day"]), np.asarray(s["last_detect_day"])
@@ -69,7 +72,7 @@ def test_changing_one_rate_only_reruns_that_scenario():
     params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
     a = run_server_engine("seir_numba", params, [85.0, 90.0, 95.0], ABM_SETTINGS_DEFAULT, 300, 5, 4)
     b = run_server_engine("seir_numba", params, [85.0, 92.0, 95.0], ABM_SETTINGS_DEFAULT, 300, 5, 4)
-    assert b["timing"]["reused"] == [True, False, True]
+    assert b["timing"]["reused"] == [True, False, True]   # compartmental: 3 rates only
     assert b["scenarios"][2] == a["scenarios"][2]
     c = run_server_engine("seir_numba", params, [85.0, 92.0, 95.0], ABM_SETTINGS_DEFAULT, 300, 5, 4,
                           rerun=1)
@@ -120,23 +123,119 @@ def test_timing_total_includes_reused_scenarios():
     assert f"{total:,.0f} ms" in text and "Simulated in this update" in text
 
 
-def test_abm_adds_other_quarantine_approaches_at_current_rate():
+def test_abm_scenario_grid():
+    """ABM: (4 quarantine approaches + PEP) x vaccination rates, base first."""
     params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
     res = run_server_engine("abm_numba_par", params, [85.0, 90.0], ABM_SETTINGS_DEFAULT, 300, 5, 3)
-    q_scen = [s for s in res["scenarios"] if s["role"] == "quarantine"]
-    assert [s["quarantine"] for s in q_scen] == ["class", "grade", "school"]
-    assert all(s["vax_rate_pct"] == 85.0 for s in q_scen)
-    assert res["scenarios"][0]["quarantine"] == "none"
-    # quarantine reduces outbreak size and has quarantine days; none has none
-    assert sum(res["scenarios"][0]["quarantine_days"]) == 0
-    assert all(sum(s["quarantine_days"]) > 0 for s in q_scen)
-    # switching the selected quarantine reuses every scenario at the current rate
+    scen = res["scenarios"]
+    assert len(scen) == 10
+    assert (scen[0]["group"], scen[0]["rate_index"]) == ("none", 0)
+    assert {(s["group"], s["rate_index"]) for s in scen} == \
+        {(g, k) for g in ["none", "class", "grade", "school", "pep"] for k in (0, 1)}
+    by = {(s["group"], s["rate_index"]): s for s in scen}
+    assert sum(by["none", 0]["quarantine_days"]) == 0
+    assert all(sum(by[g, 0]["quarantine_days"]) > 0 for g in ("class", "grade", "school"))
+    # PEP group: doses given, only there
+    assert sum(by["pep", 0]["n_pep_doses"]) > 0
+    assert all(s["n_pep_doses"] is None for s in scen if s["group"] != "pep")
+    # switching the selected quarantine reuses every non-PEP scenario
     res2 = run_server_engine("abm_numba_par", params, [85.0, 90.0],
                              {**ABM_SETTINGS_DEFAULT, "quarantine": "class"}, 300, 5, 3)
-    assert res2["timing"]["reused"][0] is True
-    assert res2["scenarios"][0]["new_unvax"] == q_scen[0]["new_unvax"]
-    assert [s["quarantine"] for s in res2["scenarios"] if s["role"] == "quarantine"] == \
-        ["none", "grade", "school"]
-    # compartmental engines: no quarantine alternatives
+    assert (res2["scenarios"][0]["group"], res2["scenarios"][0]["rate_index"]) == ("class", 0)
+    assert res2["scenarios"][0]["new_unvax"] == by["class", 0]["new_unvax"]
+    reused = {(s["group"], s["rate_index"]): hit
+              for s, hit in zip(res2["scenarios"], res2["timing"]["reused"])}
+    assert all(hit for (g, _), hit in reused.items() if g != "pep")
+    # changing a PEP setting only re-runs the PEP scenarios
+    res3 = run_server_engine("abm_numba_par", params, [85.0, 90.0],
+                             {**ABM_SETTINGS_DEFAULT, "pep_uptake": 0.9}, 300, 5, 3)
+    for s, hit in zip(res3["scenarios"], res3["timing"]["reused"]):
+        assert hit == (s["group"] != "pep")
+    # compartmental engines: one group, not modelled
     seir = run_server_engine("seir_numba", params, [85.0, 90.0], ABM_SETTINGS_DEFAULT, 100, 5, 3)
-    assert [s["role"] for s in seir["scenarios"]] == ["rate", "rate"]
+    assert [s["group"] for s in seir["scenarios"]] == [None, None]
+
+
+def test_pep_uptake_zero_matches_no_pep():
+    from measles_abm import run_abm
+    params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
+    p = abm_params(params, 85.0, {**ABM_SETTINGS_DEFAULT, "quarantine": "class"})
+    a = run_abm(p, 500, seed=3)
+    b = run_abm({**p, "pep": True, "pep_uptake": 0.0}, 500, seed=3)
+    for k in ("new_unvax", "new_vax", "quarantine_days", "n_quarantined"):
+        assert np.array_equal(a[k], b[k])
+    assert b["n_pep_doses"].sum() == 0
+
+
+def test_pep_recipients_skip_quarantine():
+    """Everyone in the quarantine scope (grade) accepts PEP: with skip, no
+    quarantine at all; without, PEP is
+    given and contacts are still quarantined."""
+    from measles_abm import run_abm
+    params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
+    p = abm_params(params, 70.0, {**ABM_SETTINGS_DEFAULT, "quarantine": "grade"})
+    skip = run_abm({**p, "pep": True, "pep_scope": 1, "pep_uptake": 1.0, "pep_skip_quarantine": True}, 300, seed=2)
+    assert skip["n_pep_doses"].sum() > 0 and skip["quarantine_days"].sum() == 0
+    keep = run_abm({**p, "pep": True, "pep_scope": 1, "pep_uptake": 1.0, "pep_skip_quarantine": False}, 300, seed=2)
+    assert keep["quarantine_days"].sum() > 0
+    # PEP protects: fewer cases than without PEP (no quarantine)
+    p0 = abm_params(params, 70.0, {**ABM_SETTINGS_DEFAULT, "quarantine": "none"})
+    none = run_abm(p0, 1000, seed=4)
+    pep = run_abm({**p0, "pep": True, "pep_scope": 1, "pep_uptake": 1.0, "pep_effectiveness": 1.0},
+                  1000, seed=4)
+    assert pep["new_unvax"].mean() < none["new_unvax"].mean()
+
+
+def test_quarantine_clock_does_not_restart():
+    """Two cases detected two days apart in the same class: each quarantined
+    student stays home exactly quarantine_days (not restarted at the second
+    detection). With R0 = 0 nobody else is infected."""
+    from measles_abm import run_abm
+    params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
+    p = abm_params(params, 0.0, {**ABM_SETTINGS_DEFAULT, "quarantine": "class",
+                                 "structure": "school"})
+    p = {**p, "R0": 0.0, "population": 22, "n_grades": 1, "class_size": 22, "I0": 2,
+         "quarantine_days": 21.0}
+    for algorithm in ("group", "reference"):
+        r = run_abm(p, 200, seed=1, algorithm=algorithm)
+        # 20 susceptible classmates, each quarantined once for 21 days
+        assert np.all(r["n_quarantined"] == 20)
+        assert np.allclose(r["quarantine_days"], 20 * 21.0), algorithm
+        assert np.any(r["last_detect_day"] > r["first_detect_day"])   # two separate detections
+
+
+def test_quarantine_length_setting():
+    params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
+    p = abm_params(params, 85.0, {**ABM_SETTINGS_DEFAULT, "quarantine": "class",
+                                  "quarantine_days": 10})
+    assert p["quarantine_days"] == 10.0
+
+
+def test_pep_one_decision_per_student():
+    """Each unvaccinated student decides once: with whole-school scope, doses
+    never exceed uptake x unvaccinated students, and narrower scopes give fewer
+    doses."""
+    from measles_abm import run_abm
+    params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
+    p = abm_params(params, 70.0, {**ABM_SETTINGS_DEFAULT, "quarantine": "none"})
+    doses = {}
+    for scope in (0, 2):
+        r = run_abm({**p, "pep": True, "pep_scope": scope, "pep_uptake": 0.5}, 500, seed=5)
+        doses[scope] = r["n_pep_doses"].mean()
+        if scope == 2:
+            unvax = (1 - 0.7) * params["population"][0]
+            # one offer per student: about 50% of the unvaccinated at most
+            assert r["n_pep_doses"].max() <= 0.5 * unvax + 4 * (0.25 * unvax) ** 0.5
+    assert doses[0] < doses[2]
+
+
+def test_school_structure_inputs():
+    """Grades, class size and mixing weights from the dashboard reach the ABM
+    (school structure only)."""
+    params = {**copy.deepcopy(msp.DEFAULT_MSP_PARAMS), "n_grades": 4, "class_size": 25,
+              "mixing_weights_pct": [60, 30, 10]}
+    p = abm_params(params, 85.0, ABM_SETTINGS_DEFAULT)
+    assert (p["n_grades"], p["class_size"]) == (4, 25)
+    assert p["mixing_weights"] == pytest.approx((0.6, 0.3, 0.1))
+    well_mixed = abm_params(params, 85.0, {**ABM_SETTINGS_DEFAULT, "structure": "well_mixed"})
+    assert tuple(well_mixed["mixing_weights"]) == (0.0, 0.0, 1.0)

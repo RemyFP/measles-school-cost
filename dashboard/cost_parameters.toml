@@ -34,58 +34,87 @@ school_days_per_week = 5
 # v0 = 85% -> 90% and 95%. Users can overwrite these rates in the dashboard.
 n_scenarios = 2
 
+[adult_cases]
+# Rough indication (in words, not costed) of adult cases in the community that
+# accompany school cases: adult (20+) cases reported nationally per case aged
+# 5-19 (CDC does not publish a <18 bin), US outbreaks since 2025.
+# CDC figures are preliminary: check https://www.cdc.gov/measles/data-research/
+#   2025 (Jan-Apr MMWR 74(14)): 29% aged 20+, 38% aged 5-19 -> 0.76
+#   2026 (CDC, mid-Oct, 4,410 cases): 41% aged 20+, 42% aged 5-19 -> 0.98
+#   (Dec 2026 HAN: adults 42% of 2026 cases vs 29% in 2025)
+ratio_low = 0.75
+ratio_high = 1.0
+
 # ---------------------------------------------------------------------------
 # Isolation of cases (school absence of the sick student)
 # ---------------------------------------------------------------------------
 [parameters.isolation_days_per_case]
-value = 5.0
+value = 7.3
 min = 0.0
 max = 21.0
-step = 0.5
-label = "Isolation per case (calendar days)"
+step = 0.1
+label = "School / work days missed per case"
 group = "Isolation of cases"
-source = """Isolation through day 4 after rash onset (rash = day 0; CDC / state
-guidance, e.g. Wisconsin DHS P-00892a, Iowa HHS epi manual) = 5 calendar days
-(days 0-4). Converted to school days and parent work days with
-school_days_per_week / 7 (5 calendar days = 3.6 school days). Ignores school
-missed while ill during the prodrome (~4 days before rash)."""
+source = """Pike et al. (2026, New Mexico 2025 outbreak): 7.3 school days missed
+per case. Already in school / work days: used directly (no calendar-day
+conversion). The same number of days is used for caregivers missing work
+(Pike et al. report 9.6 *calendar* days of work missed, ~ 7 work days)."""
 
 [parameters.caregiver_work_loss_prob]
-value = 0.7
+value = 0.333
 min = 0.0
 max = 1.0
-step = 0.05
-label = "Share of cases with a parent missing work"
+step = 0.001
+label = "Share of cases with a caregiver missing work"
 group = "Isolation of cases"
-source = "PLACEHOLDER"
+source = "1/3 (team decision, 2026-12; Pike et al. assume caregivers stay home for children under 9)."
 
 [parameters.caregiver_daily_wage]
 value = 250.0
 min = 0.0
 max = 2000.0
 step = 10.0
-label = "Parent daily wage ($)"
+label = "Caregiver lost productivity per work day ($)"
 group = "Isolation of cases"
-source = "PLACEHOLDER: approx. BLS median weekly earnings / 5; check current BLS value. Used for isolation and quarantine."
+source = """PLACEHOLDER kept for now (approx. BLS median weekly earnings / 5).
+To be replaced by market + nonmarket productivity (Pike et al. method; values
+being checked by Mallory and Joe). Used for isolation and quarantine."""
 
 # ---------------------------------------------------------------------------
 # Quarantine (exclusion) of exposed unvaccinated students
 # ---------------------------------------------------------------------------
 [parameters.quarantine_caregiver_work_loss_prob]
-value = 0.5
+value = 0.333
 min = 0.0
 max = 1.0
-step = 0.05
-label = "Share of quarantined students with a parent missing work"
+step = 0.001
+label = "Share of quarantined students with a caregiver missing work"
 group = "Quarantine of unvaccinated students"
-source = """PLACEHOLDER: quarantined children are not sick, so fewer parents
-stay home than for a case (older students can stay alone, some parents
-telework), but exposed children cannot use group child care. Depends strongly
-on school level (elementary vs high school). Quarantine itself is only
-simulated by the ABM engines (21 days after each exposure, the 2025-26
-practice: CDC; Colorado CDPHE; Broomfield CO, Oxford PA and Portland OR schools
-in 2026; NY 2026 emergency order restarts the 21 days at each new exposure).
-Compartmental engines do not model quarantine and have no quarantine costs."""
+source = """1/3 (team decision, 2026-12). Quarantine itself is only simulated by
+the ABM engines (unvaccinated contacts stay home for the quarantine length
+after a case is isolated; students already in quarantine are not
+re-quarantined). Quarantine days are calendar days, converted to school /
+work days with school_days_per_week / 7. Compartmental engines do not model
+quarantine and have no quarantine costs."""
+
+# ---------------------------------------------------------------------------
+# Lost school days (cost to schools)
+# ---------------------------------------------------------------------------
+[parameters.school_day_value]
+value = 97.89
+min = 0.0
+max = 1000.0
+step = 0.01
+label = "Value of a lost school day, per student ($)"
+group = "Lost school days"
+source = """Current spending per pupil, public elementary-secondary school
+systems, fiscal year 2024 (US Census Bureau, Annual Survey of School System
+Finances, summary table 8 / GS00SCHFIN08), divided by a 180-day school year.
+US: $17,619 / 180 = $97.89. Set automatically from
+school_spending_per_pupil_2024.csv when a state is selected. Spending (not
+revenue) measures the resources used to provide a school day, which are spent
+but wasted when a student is absent (lost instruction); revenue is a transfer.
+Applied to isolation and quarantine school days."""
 
 # ---------------------------------------------------------------------------
 # Medical care
@@ -97,25 +126,31 @@ max = 10.0
 step = 0.1
 label = "Outpatient visits per case"
 group = "Medical care"
-source = "2025 New Mexico outbreak cost study: 79 outpatient visits for ~100 confirmed cases (direct medical costs ~$290K, of which ~$32K outpatient, i.e. ~$400 per visit)"
+source = "2025 New Mexico outbreak cost study (Pike et al.): 79 outpatient visits for ~100 confirmed cases"
 
 [parameters.outpatient_visit_cost]
-value = 400.0
+value = 403.0
 min = 0.0
 max = 5000.0
-step = 10.0
+step = 1.0
 label = "Cost per outpatient visit ($)"
 group = "Medical care"
-source = "2025 New Mexico outbreak cost study: ~$32K outpatient costs for 79 visits (~$400 per visit)"
+source = "$403 per visit (95% CI $315-492), cost-model table (Pike et al.)"
 
 [parameters.hosp_prob_unvaccinated]
-value = 0.10
+value = 0.07
 min = 0.0
 max = 1.0
 step = 0.01
 label = "Hospitalization probability, unvaccinated case"
 group = "Medical care"
-source = "PLACEHOLDER: check CDC hospitalization share among school-age cases"
+source = """7% case hospitalization rate (team decision, 2026-12), based on:
+Public Health Agency of Canada, Measles and Rubella Weekly Monitoring Report
+(2025, https://health-infobase.canada.ca/measles-rubella/);
+Stein-Zamir C, Shoob H, Abramson D. Vaccine 2023;41(17):2764-8
+(doi:10.1016/j.vaccine.2023.03.043);
+Zucker JR, Rosen JB, Iwamoto M, et al. N Engl J Med 2020;382(11):1009-17
+(doi:10.1056/NEJMoa1912514)."""
 
 [parameters.hosp_prob_vaccinated]
 value = 0.0
@@ -127,13 +162,27 @@ group = "Medical care"
 source = "PLACEHOLDER: breakthrough (modified) measles is usually milder"
 
 [parameters.hospitalization_cost]
-value = 20000.0
+value = 34042.0
 min = 0.0
 max = 200000.0
-step = 500.0
+step = 1.0
 label = "Cost per hospitalization ($)"
 group = "Medical care"
-source = "PLACEHOLDER"
+source = "$34,042 (range $5,480-62,603) in 2025 USD for a full stay, Pike et al."
+
+# ---------------------------------------------------------------------------
+# Post-exposure prophylaxis (PEP scenarios of the ABM only)
+# ---------------------------------------------------------------------------
+[parameters.pep_dose_cost]
+value = 63.0
+min = 0.0
+max = 500.0
+step = 1.0
+label = "Cost per post-exposure MMR dose ($)"
+group = "Post-exposure vaccination (PEP)"
+source = """Halfway between the CDC VFC price (~$27 per pediatric dose) and the
+private-sector price (~$99), as a proxy for the mix of insurance status.
+Excludes administration costs and immune globulin."""
 
 # ---------------------------------------------------------------------------
 # Optional: public health response (contact tracing, PEP clinics, ...)
@@ -143,7 +192,9 @@ source = "PLACEHOLDER"
 value = 0.0
 min = 0.0
 max = 200000.0
-step = 500.0
+step = 100.0
 label = "Public health response cost per case ($)"
 group = "Public health response (optional)"
-source = "PLACEHOLDER: set > 0 to include"
+source = """Off by default (not yet decided). Pike et al. (NM 2025): ~$32K per
+case, of which ~$21K vaccination-related (overlaps with PEP costs); ~$11K per
+case excluding vaccination-related activities."""

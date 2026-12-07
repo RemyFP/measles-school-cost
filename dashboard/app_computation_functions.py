@@ -127,9 +127,16 @@ import plotly.graph_objects as go
 from dash import html
 import dash_bootstrap_components as dbc
 
-from cost_model import COST_COMPONENTS, format_money
+from cost_model import COST_CATEGORIES, COST_COMPONENTS, format_money
 
-COST_BAR_COLORS = ["#bf5700", "#f2a65a", "#0099cc", "#102c41", "#8c8c8c"]
+# Categorical slots in fixed order, one per cost component (validated:
+# dataviz validate_palette.js, light mode; identity also given by the legend
+# and the cost table).
+COST_BAR_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17",
+                   "#6a4ce2", "#ec4647"]
+# Vaccination rates (current, counterfactual 1, 2) in the box plots: distinct
+# categorical hues (first slots of the validated categorical order)
+RATE_COLORS = ["#257de0", "#f47230", "#00b894"]
 
 
 def _prob_str(p: float) -> str:
@@ -146,11 +153,13 @@ def _range_str(rng, fmt) -> str:
 
 
 def cost_results_table(summaries: list[dict], scenario_labels: list[str],
-                       threshold: int, note: str = "") -> html.Div:
+                       threshold: int) -> html.Div:
     """
-    summaries: output of cost_model.summarize_scenario, one per scenario,
-        the first one being the current (baseline) vaccination rate.
-    Expected values are followed by the 95% range over all simulations.
+    summaries: output of cost_model.summarize_scenario, one per column, the
+        first one being the base scenario.
+    Rows in three sections (epidemic outcomes, days lost, monetary costs),
+    each with one bold line. Expected values are followed by the 95% range
+    over all simulations.
     """
     base = summaries[0]
     n0 = lambda x: f"{x:,.0f}"
@@ -162,74 +171,149 @@ def cost_results_table(summaries: list[dict], scenario_labels: list[str],
         return [f"{fmt_mean(s[f'mean_{key}'])} ({_range_str(s[f'range_{key}'], fr)})"
                 for s in summaries]
 
-    rows = [
-        (f"Chance of exceeding {threshold} new infections", [_prob_str(s["prob_outbreak"]) for s in summaries]),
-        ("Expected cases", mr("cases", n1, n0)),
-        (f"Likely outbreak size if exceeds {threshold} new infections",
-         [_range_str(s["cases_range_if_outbreak"], n0) for s in summaries]),
-        ("Expected hospitalizations", mr("hospitalizations", n1)),
-        ("Expected outpatient visits", mr("outpatient_visits", n1, n0)),
-        ("Isolation: school days missed by cases", mr("school_days_missed", n0)),
-        ("Isolation: parent work days lost", mr("caregiver_work_days_lost", n0)),
-        ("Students quarantined", mr("students_quarantined", n0)),
-        ("Quarantine: school days missed", mr("quarantine_school_days_missed", n0)),
-        ("Quarantine: parent work days lost", mr("quarantine_caregiver_work_days_lost", n0)),
-        ("Total school days missed (all students, isolation + quarantine)",
-         mr("total_school_days_missed", n0)),
-    ]
-    for key, name in COST_COMPONENTS.items():
-        if any(s[f"mean_{key}"] > 0 for s in summaries):
-            rows.append((f"Expected cost: {name.lower()}", mr(key, format_money)))
+    def any_positive(key):
+        return any(s[f"mean_{key}"] > 0 for s in summaries)
+
+    # (label, values, style): style in {"", "bold", "subtotal", "indent", "section"}
+    rows = [("Epidemic outcomes (students of this school)", None, "section"),
+            (f"Chance of exceeding {threshold} new infections",
+             [_prob_str(s["prob_outbreak"]) for s in summaries], ""),
+            ("Expected cases", mr("cases", n1, n0), "bold"),
+            (f"Likely outbreak size if exceeds {threshold} new infections",
+             [_range_str(s["cases_range_if_outbreak"], n0) for s in summaries], ""),
+            ("Cases averted vs. base", ["—"] + [n1(base["mean_cases"] - s["mean_cases"])
+                                                 for s in summaries[1:]], ""),
+            ("Expected outpatient visits", mr("outpatient_visits", n1, n0), ""),
+            ("Expected hospitalizations", mr("hospitalizations", n1), ""),
+            ("Students quarantined", mr("students_quarantined", n0), "")]
+    if any_positive("pep_doses"):
+        rows.append(("Post-exposure MMR doses given", mr("pep_doses", n0), ""))
+
+    rows += [("Days lost", None, "section"),
+             ("Student school days: isolation of cases", mr("school_days_missed", n0), "indent"),
+             ("Student school days: quarantine", mr("quarantine_school_days_missed", n0), "indent"),
+             ("Total student school days missed", mr("total_school_days_missed", n0), "subtotal"),
+             ("Caregiver work days: isolation of cases", mr("caregiver_work_days_lost", n0), "indent"),
+             ("Caregiver work days: quarantine", mr("quarantine_caregiver_work_days_lost", n0), "indent"),
+             ("Total caregiver work days lost", mr("total_caregiver_work_days_lost", n0), "subtotal"),
+             ("All days lost (students + caregivers)", mr("all_days_lost", n0), "bold")]
+
+    rows.append(("Monetary costs (expected per introduction)", None, "section"))
+    for cat, (cat_name, comps) in COST_CATEGORIES.items():
+        shown = [(k, name) for k, name in comps.items() if any_positive(k)]
+        for key, name in shown:
+            rows.append((name, mr(key, format_money), "indent"))
+        rows.append((f"Subtotal: {cat_name.lower()}", mr(f"cost_{cat}", format_money), "subtotal"))
     rows += [
-        ("Expected total cost", mr("cost_total", format_money)),
+        ("Expected total cost", mr("cost_total", format_money), "bold"),
         (f"Total cost if exceeds {threshold} new infections",
-         [_range_str(s["cost_total_range_if_outbreak"], format_money) for s in summaries]),
-        ("Cases averted vs. current", ["—"] + [n1(base["mean_cases"] - s["mean_cases"]) for s in summaries[1:]]),
-        ("Cost averted vs. current", ["—"] + [format_money(base["mean_cost_total"] - s["mean_cost_total"])
-                                               for s in summaries[1:]]),
+         [_range_str(s["cost_total_range_if_outbreak"], format_money) for s in summaries], ""),
+        ("Cost averted vs. base", ["—"] + [format_money(base["mean_cost_total"] - s["mean_cost_total"])
+                                            for s in summaries[1:]], ""),
     ]
 
-    bold_rows = {"Expected total cost", "Cost averted vs. current"}
     def th(lbl):   # "line 1\nline 2" -> two lines; second line (quarantine) lighter
         first, _, second = lbl.partition("\n")
         return html.Th([first] + ([html.Br(), html.Span(second, style={"fontWeight": "400",
                                                                         "fontSize": "11pt"})]
                                   if second else []), style={"textAlign": "center"})
 
+    row_styles = {"bold": {"fontWeight": "700"},
+                  "subtotal": {"fontStyle": "italic", "borderTop": "1px solid #999"},
+                  "indent": {}, "": {}}
+    body = []
+    for name, values, style in rows:
+        if style == "section":
+            body.append(html.Tr(html.Td(name, colSpan=len(summaries) + 1, style={
+                "fontWeight": "600", "fontSize": "14pt", "backgroundColor": "#e8eef3",
+                "paddingTop": "0.5em"})))
+            continue
+        name_cell = html.Td(name, style={"paddingLeft": "1.5em"} if style == "indent" else {})
+        body.append(html.Tr([name_cell] + [html.Td(v, style={"textAlign": "center"}) for v in values],
+                            style=row_styles[style]))
+
     header = html.Thead(html.Tr([html.Th("")] + [th(lbl) for lbl in scenario_labels]))
-    body = html.Tbody([
-        html.Tr([html.Td(name)] + [html.Td(v, style={"textAlign": "center"}) for v in values],
-                style={"fontWeight": "700"} if name in bold_rows else {})
-        for name, values in rows
-    ])
-    table = dbc.Table([header, body], bordered=False, hover=True, striped=True, size="sm",
-                      responsive=True,   # scrolls horizontally on small screens
+    table = dbc.Table([header, html.Tbody(body)], bordered=False, hover=True, size="sm",
+                      className="cost-table",
                       style={"fontSize": "13pt", "fontFamily": "Sans-serif"})
-    return html.Div([table, html.Div(note, style={"fontSize": "11pt", "fontStyle": "italic",
-                                                  "textAlign": "left"})])
+    # Own scroll box (both directions) so the header row stays visible
+    # (sticky, see .cost-table in styles.css) while scrolling the table.
+    return html.Div(table, className="cost-table-scroll")
 
 
-def cost_bar_fig(summaries: list[dict], scenario_labels: list[str]) -> go.Figure:
-    """Stacked bars: expected cost per introduction, by component and scenario."""
+def _multicat_x(groups: list[str], rates: list[str]) -> list[list[str]]:
+    return [groups, rates]
+
+
+def cost_bar_fig(summaries: list[dict], groups: list[str], rates: list[str]) -> go.Figure:
+    """Stacked bars: expected cost per introduction by component, for every
+    scenario (x axis: scenario group, then vaccination rate)."""
     fig = go.Figure()
-    scenario_labels = [lbl.replace("\n", "<br>") for lbl in scenario_labels]
+    rates = [f"{r}<br>vaccination" for r in rates]    # second tick line under the rate
     for (key, name), color in zip(COST_COMPONENTS.items(), COST_BAR_COLORS):
         values = [s[f"mean_{key}"] for s in summaries]
         if any(v > 0 for v in values):
-            fig.add_trace(go.Bar(name=name, x=scenario_labels, y=values, marker_color=color,
-                                 hovertemplate="%{x}<br>" + name + ": $%{y:,.0f}<extra></extra>"))
-    return _style_cost_fig(fig)
+            fig.add_trace(go.Bar(
+                name=name, x=_multicat_x(groups, rates), y=values, marker_color=color,
+                marker_line=dict(color="white", width=1),
+                hovertemplate="%{x}<br>" + name + ": $%{y:,.0f}<extra></extra>"))
+    fig.update_layout(barmode="stack", legend=dict(traceorder="normal"))
+    fig = _style_scenario_fig(fig, "Expected cost per introduction ($)", money=True,
+                              groups=groups)
+    return fig.update_xaxes(tickfont=dict(size=11))   # two-line rate labels: keep them apart
 
 
-def _style_cost_fig(fig: go.Figure) -> go.Figure:
-    fig.update_layout(barmode="stack", plot_bgcolor="white", height=380,
+def scenario_box_fig(values: list, groups: list[str], rates: list[str], rate_index: list[int],
+                     y_title: str, money: bool = False) -> go.Figure:
+    """One box per scenario (all simulations), colored by vaccination rate
+    (current, counterfactual 1, 2)."""
+    fig = go.Figure()
+    for k in sorted(set(rate_index)):
+        idx = [i for i, r in enumerate(rate_index) if r == k]
+        xg, xr, y = [], [], []
+        for i in idx:
+            v = np.asarray(values[i], dtype=float)
+            xg += [groups[i]] * len(v)
+            xr += [rates[i]] * len(v)
+            y += v.tolist()
+        rate = rates[idx[0]]
+        name = f"{'Current' if k == 0 else 'Counterfactual'} vaccination rate: {rate}"
+        fig.add_trace(go.Box(
+            name=name, x=[xg, xr], y=y, marker_color=RATE_COLORS[k % len(RATE_COLORS)],
+            boxpoints="outliers", marker=dict(size=4, opacity=0.5), line=dict(width=1.5),
+            boxmean=True,
+            hovertemplate="%{x}<br>%{y:" + ("$,.0f" if money else ",.1f") + "}<extra></extra>"))
+    fig.update_layout(boxmode="overlay")
+    return _style_scenario_fig(fig, y_title, money=money, groups=groups)
+
+
+def _group_bands(groups: list[str]) -> list[dict]:
+    """Light background band behind every other scenario group, in place of
+    plotly's divider ticks (x positions of a multicategory axis are 0, 1, ...
+    in scenario order, which follows the group order)."""
+    bounds, start = [], 0
+    for i in range(1, len(groups) + 1):
+        if i == len(groups) or groups[i] != groups[start]:
+            bounds.append((start, i))
+            start = i
+    return [dict(type="rect", xref="x", yref="paper", x0=a - 0.5, x1=b - 0.5, y0=0, y1=1,
+                 fillcolor="#eef2f6", line_width=0, layer="below")
+            for k, (a, b) in enumerate(bounds) if k % 2 == 1]
+
+
+def _style_scenario_fig(fig: go.Figure, y_title: str, money: bool = False,
+                        groups: list[str] | None = None) -> go.Figure:
+    fig.update_layout(plot_bgcolor="white", height=440,
                       margin=dict(l=0, r=0, t=10, b=0),
-                      legend=dict(orientation="h", y=-0.15, font=dict(size=14)),
-                      yaxis=dict(title="Expected cost per introduction ($)", tickprefix="$",
-                                 tickformat=",.0f", gridcolor="rgb(242,242,242)",
-                                 title_font=dict(size=16), tickfont=dict(size=14)),
-                      xaxis=dict(tickfont=dict(size=13)))
+                      legend=dict(orientation="h", y=-0.28, font=dict(size=13)),
+                      yaxis=dict(title=y_title, tickprefix="$" if money else "",
+                                 tickformat=",.0f", gridcolor="rgb(235,235,235)",
+                                 rangemode="tozero",
+                                 title_font=dict(size=15), tickfont=dict(size=13)),
+                      xaxis=dict(tickfont=dict(size=12), showdividers=False),
+                      shapes=_group_bands(groups) if groups else [])
     return fig
 
 
-EMPTY_COST_BAR_FIG = _style_cost_fig(go.Figure())
+EMPTY_COST_BAR_FIG = _style_scenario_fig(go.Figure(), "Expected cost per introduction ($)", True)
+EMPTY_BOX_FIG = _style_scenario_fig(go.Figure(), "")

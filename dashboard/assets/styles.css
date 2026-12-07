@@ -39,8 +39,24 @@ button.accordion-button:hover {
     border: none !important;          /* Removes unwanted borders */
 }
 
-.VirtualizedSelectOption { white-space: nowrap; overflow: scroll; text-overflow: ellipsis; }
+.VirtualizedSelectOption { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .accordion-header {
     margin: 0px;
+}
+/* Cost table: scrolls inside its own box; the header row (scenario names)
+   stays visible while scrolling */
+.cost-table-scroll {
+    max-height: 75vh;
+    overflow: auto;
+    border-bottom: 1px solid #ccc;
+}
+.cost-table-scroll .cost-table { margin-bottom: 0; }
+.cost-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background-color: #ffffff;
+    box-shadow: inset 0 -2px 0 #333;   /* bottom rule that stays with the header */
+    vertical-align: bottom;
 }

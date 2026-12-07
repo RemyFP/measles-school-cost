@@ -38,22 +38,51 @@ def test_costs_linear_in_cases():
 
 def test_hand_computed_example():
     params = {
-        "isolation_days_per_case": 7, "caregiver_work_loss_prob": 0.5,
-        "caregiver_daily_wage": 100,
+        "isolation_days_per_case": 5, "caregiver_work_loss_prob": 0.5,
+        "caregiver_daily_wage": 100, "school_day_value": 10,
         "outpatient_visits_per_case": 2, "outpatient_visit_cost": 50,
         "hosp_prob_unvaccinated": 0.1, "hosp_prob_vaccinated": 0.0,
         "hospitalization_cost": 10000, "public_health_cost_per_case": 0,
+        "pep_dose_cost": 60,
     }
     # 9 new unvaccinated + 1 initial = 10 unvaccinated cases, 2 breakthrough
     out = cm.compute_outbreak_costs([9], [2], initial_infected=1, cost_params=params,
                                     include_initial_cases=True)
     assert out["cases"][0] == 12
-    # 7 calendar days = 5 school days
+    # isolation days are school days already (no conversion)
     assert out["school_days_missed"][0] == pytest.approx(60)
+    assert out["caregiver_work_days_lost"][0] == pytest.approx(30)
     assert out["cost_caregiver_isolation"][0] == pytest.approx(12 * 5 * 0.5 * 100)
+    assert out["cost_school_isolation"][0] == pytest.approx(600)
     assert out["cost_outpatient"][0] == 12 * 2 * 50
     assert out["hospitalizations"][0] == pytest.approx(1.0)
-    assert out["cost_total"][0] == pytest.approx(3000 + 1200 + 10000)
+    assert out["cost_schools"][0] == pytest.approx(600)
+    assert out["cost_other"][0] == pytest.approx(3000 + 1200 + 10000)
+    assert out["cost_total"][0] == pytest.approx(600 + 3000 + 1200 + 10000)
+
+
+def test_quarantine_and_pep_costs():
+    params = {**cm.COST_DEFAULTS, "school_day_value": 10, "pep_dose_cost": 60,
+              "quarantine_caregiver_work_loss_prob": 0.5, "caregiver_daily_wage": 100}
+    out = cm.compute_outbreak_costs([0], [0], 1, params, quarantine={
+        "quarantine_days": [70.0], "n_quarantined": [5], "n_pep_doses": [3]})
+    # 70 calendar days = 50 school days
+    assert out["cost_school_quarantine"][0] == pytest.approx(500)
+    assert out["cost_caregiver_quarantine"][0] == pytest.approx(50 * 0.5 * 100)
+    assert out["cost_pep"][0] == pytest.approx(180)
+    assert out["cost_total"][0] == pytest.approx(out["cost_schools"][0] + out["cost_other"][0])
+
+
+@pytest.mark.parametrize("state, expected", [
+    (None, 97.89), ("", 97.89), ("Not a state", 97.89),
+    ("Pennsylvania", round(21090.53 / 180, 2)), ("Texas", round(12894.85 / 180, 2)),
+])
+def test_school_day_value(state, expected):
+    assert cm.school_day_value(state) == pytest.approx(expected)
+
+
+def test_school_day_default_is_us_average():
+    assert cm.COST_DEFAULTS["school_day_value"] == cm.school_day_value(None)
 
 
 def test_summary_expected_values_and_ranges():

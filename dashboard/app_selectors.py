@@ -38,6 +38,10 @@ SELECTOR_DEFAULTS =\
      "outbreak_threshold": 10,
      "vaccine_efficacy_selector": 99.7,
      "vaccinated_infectiousness_selector": 95,
+     # school structure (agent-based model only)
+     "n_grades": 6,
+     "class_size": 22,
+     "mixing_weights_pct": [50, 20, 30],      # class, grade, whole school
      }
 
 school_size_selector = dcc.Input(
@@ -231,4 +235,24 @@ counterfactual_rate_inputs = [
         style={**COST_INPUT_STYLE, 'width': '7ch'},
     )
     for k, rate in enumerate(counterfactual_vax_rates(SELECTOR_DEFAULTS["vax_rate"]), start=1)
+]
+
+
+# School structure (agent-based model only)
+###########################################
+SCHOOL_STRUCTURE_INPUT_STYLE = {**BASE_FONT_STYLE, 'textAlign': 'center', 'width': '7ch'}
+
+n_grades_selector = dcc.Input(id='n_grades_selector', type='number', min=1, max=13, step=1,
+                              value=SELECTOR_DEFAULTS["n_grades"], debounce=True,
+                              style=SCHOOL_STRUCTURE_INPUT_STYLE)
+
+class_size_selector = dcc.Input(id='class_size_selector', type='number', min=1, max=100, step=1,
+                                value=SELECTOR_DEFAULTS["class_size"], debounce=True,
+                                style=SCHOOL_STRUCTURE_INPUT_STYLE)
+
+# integer percentages (class, grade, whole school) that must sum to 100
+mixing_weight_selectors = [
+    dcc.Input(id=f'mixing_{level}_selector', type='number', min=0, max=100, step=1,
+              value=w, debounce=True, style=SCHOOL_STRUCTURE_INPUT_STYLE)
+    for level, w in zip(("class", "grade", "school"), SELECTOR_DEFAULTS["mixing_weights_pct"])
 ]
