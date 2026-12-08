@@ -79,10 +79,8 @@ def school_outbreak_projections_header():
     # Define the list of texts
     texts = [
         "School Outbreak Projections",
-        "Projections assume no interventions and do not account for infections "
+        "Projections do not account for infections "
         "among non-students in the surrounding community.",
-        "Active measles control measures could lead to substantially smaller "
-        "and shorter outbreaks than these projections suggest."
     ]
 
     # Generate the H3 components dynamically
@@ -102,7 +100,16 @@ def bottom_info_section():
             html.Ul("", style={"margin-bottom": "1em"}),
             html.A("MODEL: ", style={"fontWeight": "bold", "fontSize": "18px"}),
             html.A(
-                "This dashboard uses a simple stochastic compartmental susceptible-exposed-infectious-removed-vaccinated (SEIRV) model. It assumes that vaccination reduces both susceptibility to infection and infectiousness when infected. The model includes only enrolled students and does not consider intervention measures. Public health interventions–such as exclusion from school, active case finding, quarantine, isolation, and vaccination campaigns–would likely result in shorter and smaller outbreaks compared to these projections. "),
+                "This dashboard uses a stochastic agent-based model that follows each enrolled student individually. "
+                "Students are divided into grades and classes, and each student's risk of infection comes from infectious "
+                "students in their class, their grade, and the whole school (see School structure under Change Parameters). "
+                "After infection, a student goes through a latent period and then an infectious period of about 8 days; "
+                "the rash appears halfway through the infectious period, and cases stay home (isolation) from 1 day after "
+                "rash onset. Vaccination reduces both susceptibility to infection and infectiousness when infected. "
+                "Besides isolation of cases, the model simulates quarantine of unvaccinated students (classmates, grade, "
+                "or whole school) and post-exposure vaccination (PEP), and compares these with higher vaccination rates. "
+                "The model includes only enrolled students: spread to households and the wider community is not modelled, "
+                "nor are other measures such as active case finding or vaccination campaigns outside the school. "),
             html.Ul("", style={"margin-bottom": "0.5em"}),
             html.A("The default parameters are based on estimates that are widely used by public health agencies: "),
             html.A(["(1) a basic reproduction number (",
@@ -155,7 +162,7 @@ def bottom_info_section():
             html.Ul([
                 html.Li([html.A("Alabama (2023-2024, "),
                          html.A("Provided directly by ADPH)")]),
-                html.Li([html.A("Arizona (2024-2025, "),
+                html.Li([html.A("Arizona (2025-2026, "),
                          html.A("AZ DHS Immunization Coverage",
                                 href="https://www.azdhs.gov/preparedness/epidemiology-disease-control/immunization/index.php#reports-immunization-coverage", target="_blank",
                                 style={"color": "#1b96bf", "textDecoration": "none"}),
@@ -200,7 +207,7 @@ def bottom_info_section():
                                 href="https://healthtracking.ky.gov/Topics/immunizations/Pages/childhood-immunizations.aspx", target="_blank",
                                 style={"color": "#1b96bf", "textDecoration": "none"}),
                          html.A(")")]),
-                html.Li([html.A("Louisiana (2024-2025, "),
+                html.Li([html.A("Louisiana (2025-2026, "),
                          html.A("LDH School Immunization",
                                 href="https://analytics.la.gov/t/LDH/views/SchoolImmunizationDashboard/Kindergarten?%3Aembed=y&%3AisGuestRedirectFromVizportal=y", target="_blank",
                                 style={"color": "#1b96bf", "textDecoration": "none"}),
@@ -229,12 +236,12 @@ def bottom_info_section():
                          html.A(")")]),
                 html.Li([html.A("New Mexico (2023-2024, "),
                          html.A("Provided directly by NM Health)")]),
-                html.Li([html.A("New York (2024-2025, "),
+                html.Li([html.A("New York (2025-2026, "),
                          html.A("NY DOH School Immunization Survey",
                                 href="https://health.data.ny.gov/Health/School-Immunization-Survey-Beginning-2019-20-Schoo/btkd-y8bp/about_data", target="_blank",
                                 style={"color": "#1b96bf", "textDecoration": "none"}),
                          html.A(")")]),
-                html.Li([html.A("North Carolina (2024-2025, "),
+                html.Li([html.A("North Carolina (2025-2026, "),
                          html.A("NCDHHS Kindergarten Immunization Data Dashboard",
                                 href="https://www.dph.ncdhhs.gov/programs/epidemiology/immunization/data/kindergarten-dashboard", target="_blank",
                                 style={"color": "#1b96bf", "textDecoration": "none"}),

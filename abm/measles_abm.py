@@ -84,6 +84,26 @@ DEFAULT_ABM_PARAMS = {
     "quarantine_scope": 0,              # 0 = classmates, 1 = grade, 2 = whole school
     "quarantine_days": 21.0,
     "quarantine_effectiveness": 0.9,    # reduction in school contacts in quarantine
+    # Quarantine starts when a case is detected and lasts quarantine_days;
+    # students already in quarantine are not re-quarantined (their clock does
+    # not restart: they are not at school, so not re-exposed). They can be
+    # quarantined again after release.
+    # --- post-exposure prophylaxis (MMR within 72 h of exposure) ---
+    # When a case is detected, unvaccinated students in pep_scope (same codes
+    # as quarantine_scope) with no known disease (S or E) who have not been
+    # offered PEP yet are offered a dose, immediately (no delay after
+    # detection). Each student decides once: accept with probability
+    # pep_uptake; a student who refuses is not offered PEP again at later
+    # cases. Protection is all or nothing and instantaneous: a susceptible (S)
+    # recipient becomes permanently immune at once with probability
+    # pep_effectiveness, and is otherwise not protected at all; recipients
+    # already infected (E) are not protected (the dose is still counted).
+    # With pep_skip_quarantine, recipients are not quarantined.
+    "pep": False,
+    "pep_scope": 0,
+    "pep_uptake": 0.0,
+    "pep_effectiveness": 0.83,
+    "pep_skip_quarantine": True,
 }
 
 
@@ -142,6 +162,26 @@ def _draw_steps(shape, scale, lo, hi, dt):
 
 
 @njit(cache=True)
+def _scope_range(scope, a, class_id, grade_id, start_c, start_g, N):
+    """Range [lo, hi) of the members of student a's class (scope 0), grade (1)
+    or school (2), to be read from order_c / order_g / identity."""
+    if scope == 0:
+        return start_c[class_id[a]], start_c[class_id[a] + 1]
+    if scope == 1:
+        return start_g[grade_id[a]], start_g[grade_id[a] + 1]
+    return 0, N
+
+
+@njit(cache=True)
+def _scope_member(scope, m, order_c, order_g):
+    if scope == 0:
+        return order_c[m]
+    if scope == 1:
+        return order_g[m]
+    return m
+
+
+@njit(cache=True)
 def _detect_step(step, dur, rash_frac, detect_delay_steps):
     """Step at which a case that became infectious at `step`, for `dur` steps,
     is detected (never after its last infectious step)."""
@@ -155,6 +195,7 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
               dt, n_steps, steps_per_day,
               rash_frac, detect_delay_steps, iso_eff,
               quarantine, q_scope, q_steps, q_eff,
+              pep, pep_scope, pep_uptake, pep_eff, pep_skip_q,
               n_curve_reps):
 
     n_classes = n_class.shape[0]
@@ -167,6 +208,7 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
     n_detected = np.zeros(n_reps, np.int64)
     quarantine_days = np.zeros(n_reps)      # student-days in quarantine
     n_quarantined = np.zeros(n_reps, np.int64)  # students quarantined at least once
+    n_pep = np.zeros(n_reps, np.int64)          # post-exposure MMR doses given
     first_detect = np.full(n_reps, -1.0)    # day of first / last detection
     last_detect = np.full(n_reps, -1.0)
     duration_days = np.zeros(n_reps)
@@ -192,6 +234,9 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
         detect_at = np.zeros(N, np.int64)
         isolated = np.zeros(N, np.bool_)
         q_until = np.zeros(N, np.int64)
+        pep_given = np.zeros(N, np.bool_)
+        pep_offered = np.zeros(N, np.bool_)   # one accept/refuse decision per student
+        immune = np.zeros(N, np.bool_)      # protected by PEP
         P_class = np.zeros(n_classes)
         P_grade = np.zeros(n_grades)
         newly = np.empty(N, np.int64)
@@ -234,7 +279,7 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
             if P_school > 0.0:
                 ps = w_school * P_school / N
                 for a in range(N):
-                    if state[a] == S:
+                    if state[a] == S and not immune[a]:
                         h = beta * dt * (w_class * P_class[class_id[a]] / n_class[class_id[a]]
                                          + w_grade * P_grade[grade_id[a]] / n_grade[grade_id[a]]
                                          + ps)
@@ -266,19 +311,28 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                         if first_detect[rep] < 0.0:
                             first_detect[rep] = step * dt
                         last_detect[rep] = step * dt
+                        if pep and pep_uptake > 0.0:
+                            lo, hi = _scope_range(pep_scope, a, class_id, grade_id, start_c, start_g, N)
+                            for m in range(lo, hi):
+                                b = _scope_member(pep_scope, m, order_c, order_g)
+                                if (not vax[b]) and (not pep_offered[b]) and (state[b] == S or state[b] == E):
+                                    pep_offered[b] = True
+                                    if np.random.random() < pep_uptake:
+                                        pep_given[b] = True
+                                        n_pep[rep] += 1
+                                        if state[b] == S and np.random.random() < pep_eff:
+                                            immune[b] = True
                         if quarantine:
-                            if q_scope == 0:
-                                lo, hi = start_c[class_id[a]], start_c[class_id[a] + 1]
-                                members = order_c[lo:hi]
-                            elif q_scope == 1:
-                                lo, hi = start_g[grade_id[a]], start_g[grade_id[a] + 1]
-                                members = order_g[lo:hi]
-                            else:
-                                members = np.arange(N)
-                            for b in members:
-                                # exclude unvaccinated students without
-                                # known disease (S, or E: not yet detected)
-                                if (not vax[b]) and (state[b] == S or state[b] == E):
+                            lo, hi = _scope_range(q_scope, a, class_id, grade_id,
+                                                  start_c, start_g, N)
+                            for m in range(lo, hi):
+                                b = _scope_member(q_scope, m, order_c, order_g)
+                                # exclude unvaccinated students without known
+                                # disease (S, or E: not yet detected) who are
+                                # not already in quarantine
+                                if (not vax[b]) and (state[b] == S or state[b] == E) \
+                                        and q_until[b] <= step \
+                                        and not (pep_skip_q and pep_given[b]):
                                     if q_until[b] < 0:
                                         n_quarantined[rep] += 1
                                     q_until[b] = step + q_steps
@@ -324,7 +378,7 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
         duration_days[rep] = step * dt
 
     return (new_unvax, new_vax, n_detected, quarantine_days, duration_days, curves,
-            n_quarantined, first_detect, last_detect)
+            n_quarantined, first_detect, last_detect, n_pep)
 
 
 def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
@@ -333,6 +387,7 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                       dt, n_steps, steps_per_day,
                       rash_frac, detect_delay_steps, iso_eff,
                       quarantine, q_scope, q_steps, q_eff,
+                      pep, pep_scope, pep_uptake, pep_eff, pep_skip_q,
                       n_curve_reps, group_draws):
     """Same model as `_simulate_py`, but per-step work does not scale with N.
 
@@ -357,6 +412,7 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
     n_detected = np.zeros(n_reps, np.int64)
     quarantine_days = np.zeros(n_reps)
     n_quarantined = np.zeros(n_reps, np.int64)
+    n_pep = np.zeros(n_reps, np.int64)
     first_detect = np.full(n_reps, -1.0)
     last_detect = np.full(n_reps, -1.0)
     duration_days = np.zeros(n_reps)
@@ -382,6 +438,9 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
         detect_at = np.zeros(N, np.int64)
         isolated = np.zeros(N, np.bool_)
         q_until = np.full(N, -1, np.int64)
+        pep_given = np.zeros(N, np.bool_)
+        pep_offered = np.zeros(N, np.bool_)   # one accept/refuse decision per student
+        immune = np.zeros(N, np.bool_)      # protected by PEP
         P_class = np.zeros(n_classes)
         P_grade = np.zeros(n_grades)
         active = np.empty(N, np.int64)
@@ -461,6 +520,8 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                                 cell_mem[base + j] = cell_mem[base + r]
                                 cell_mem[base + r] = tmp
                                 a = cell_mem[base + j]
+                                if immune[a]:
+                                    continue          # protected by PEP
                                 if q_until[a] > step and np.random.random() * p >= p_q:
                                     continue          # thinned out (quarantined)
                                 state[a] = E
@@ -473,7 +534,7 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                                     cell_mem[base + j] = cell_mem[base + cell_n[cl]]
                 else:
                     for a in range(N):
-                        if state[a] == S:
+                        if state[a] == S and not immune[a]:
                             h = beta * dt * (w_class * P_class[class_id[a]] / n_class[class_id[a]]
                                              + w_grade * P_grade[grade_id[a]] / n_grade[grade_id[a]]
                                              + ps)
@@ -506,21 +567,29 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                         if first_detect[rep] < 0.0:
                             first_detect[rep] = step * dt
                         last_detect[rep] = step * dt
+                        if pep and pep_uptake > 0.0:
+                            lo, hi = _scope_range(pep_scope, a, class_id, grade_id, start_c, start_g, N)
+                            for m in range(lo, hi):
+                                b = _scope_member(pep_scope, m, order_c, order_g)
+                                if (not vax[b]) and (not pep_offered[b]) and (state[b] == S or state[b] == E):
+                                    pep_offered[b] = True
+                                    if np.random.random() < pep_uptake:
+                                        pep_given[b] = True
+                                        n_pep[rep] += 1
+                                        if state[b] == S and np.random.random() < pep_eff:
+                                            immune[b] = True
                         if quarantine:
-                            if q_scope == 0:
-                                members = order_c[start_c[class_id[a]]:start_c[class_id[a] + 1]]
-                            elif q_scope == 1:
-                                members = order_g[start_g[grade_id[a]]:start_g[grade_id[a] + 1]]
-                            else:
-                                members = np.arange(N)
-                            for b in members:
-                                if (not vax[b]) and (state[b] == S or state[b] == E):
+                            lo, hi = _scope_range(q_scope, a, class_id, grade_id,
+                                                  start_c, start_g, N)
+                            for m in range(lo, hi):
+                                b = _scope_member(q_scope, m, order_c, order_g)
+                                if (not vax[b]) and (state[b] == S or state[b] == E) \
+                                        and q_until[b] <= step \
+                                        and not (pep_skip_q and pep_given[b]):
                                     if q_until[b] < 0:
                                         n_quarantined[rep] += 1
-                                    new_until = step + q_steps
-                                    prev = q_until[b] if q_until[b] > step else step
-                                    quarantine_days[rep] += (new_until - prev) * dt
-                                    q_until[b] = new_until
+                                    quarantine_days[rep] += q_steps * dt
+                                    q_until[b] = step + q_steps
                     timer[a] -= 1
                     if timer[a] <= 0:
                         state[a] = R
@@ -550,7 +619,7 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
         duration_days[rep] = step * dt
 
     return (new_unvax, new_vax, n_detected, quarantine_days, duration_days, curves,
-            n_quarantined, first_detect, last_detect)
+            n_quarantined, first_detect, last_detect, n_pep)
 
 
 def _renamed_copy(fn, name):
@@ -619,11 +688,13 @@ def run_abm(params: dict, n_reps: int, seed: int = 147125098488,
         float(p["rash_fraction"]),
         int(round(p["detection_delay_days"] / dt)), _isolation_flag_fix(p),
         bool(p["quarantine"]), int(p["quarantine_scope"]),
-        int(round(p["quarantine_days"] / dt)), p["quarantine_effectiveness"],
+        int(round(p["quarantine_days"] / dt)), float(p["quarantine_effectiveness"]),
+        bool(p["pep"]), int(p["pep_scope"]), float(p["pep_uptake"]),
+        float(p["pep_effectiveness"]), bool(p["pep_skip_quarantine"]),
         n_curve_reps, *extra)
     keys = ["new_unvax", "new_vax", "n_detected", "quarantine_days",
             "duration_days", "curves", "n_quarantined", "first_detect_day",
-            "last_detect_day"]
+            "last_detect_day", "n_pep_doses"]
     return dict(zip(keys, out))
 
 

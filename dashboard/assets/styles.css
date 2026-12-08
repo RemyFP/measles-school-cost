@@ -39,8 +39,48 @@ button.accordion-button:hover {
     border: none !important;          /* Removes unwanted borders */
 }
 
-.VirtualizedSelectOption { white-space: nowrap; overflow: scroll; text-overflow: ellipsis; }
+.VirtualizedSelectOption { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .accordion-header {
     margin: 0px;
 }
+/* Cost table: scrolls inside its own box; the header row (scenario names)
+   stays visible while scrolling */
+.cost-table-scroll {
+    max-height: 75vh;
+    overflow: auto;
+    border-bottom: 1px solid #ccc;
+}
+.cost-table-scroll .cost-table { margin-bottom: 0; }
+.cost-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background-color: #ffffff;
+    box-shadow: inset 0 -2px 0 #333;   /* bottom rule that stays with the header */
+    vertical-align: bottom;
+}
+
+/* Dropdowns among the cost parameters: look like the number inputs */
+.cost-dropdown .Select-control {
+    font-family: Sans-serif;
+    font-size: 15pt;
+    border: 1px solid #444 !important;
+    border-radius: 2px;
+    height: 1.9em;
+}
+.cost-dropdown .Select-value,
+.cost-dropdown .Select-placeholder {
+    text-align: center;
+    line-height: 1.8em !important;
+    padding-right: 1.6em !important;
+}
+.cost-dropdown .Select-input { height: 1.8em; }
+.cost-dropdown .Select-menu-outer {
+    font-family: Sans-serif;
+    font-size: 15pt;
+    text-align: center;
+    width: 100%;
+    box-sizing: border-box;
+}
+.cost-dropdown .VirtualizedSelectOption { justify-content: center; }

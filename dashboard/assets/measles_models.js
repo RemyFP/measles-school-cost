@@ -25,6 +25,8 @@ const DEFAULTS = {
   rash_fraction: 1.0, detection_delay_days: 0.0,
   isolation: false, isolation_effectiveness: 1.0,
   quarantine: false, quarantine_scope: 0, quarantine_days: 21.0, quarantine_effectiveness: 0.9,
+  // post-exposure prophylaxis (see measles_abm.py DEFAULT_ABM_PARAMS)
+  pep: false, pep_scope: 0, pep_uptake: 0.0, pep_effectiveness: 0.83, pep_skip_quarantine: true,
 };
 
 // ---------- RNG: sfc32 (fast, good quality, seedable) ----------
@@ -212,6 +214,12 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
   const isoEff = p.isolation ? p.isolation_effectiveness : 0;
   const quarantine = p.quarantine, qScope = p.quarantine_scope, qEff = p.quarantine_effectiveness;
   const detectDelay = Math.round(p.detection_delay_days / dt), qSteps = Math.round(p.quarantine_days / dt);
+  const pep = p.pep && p.pep_uptake > 0, pepScope = p.pep_scope, pepUptake = p.pep_uptake,
+    pepEff = p.pep_effectiveness, pepSkipQ = p.pep_skip_quarantine;
+  // members [lo, hi) of a's class (0), grade (1) or school (2); read with member()
+  const scopeRange = (scope, a) => scope === 0 ? [startC[classId[a]], startC[classId[a] + 1]]
+    : scope === 1 ? [startG[gradeId[a]], startG[gradeId[a] + 1]] : [0, N];
+  const member = (scope, m) => (scope === 0 ? orderC[m] : scope === 1 ? orderG[m] : m);
   const nCells = 2 * nClasses;
   const nDays = Math.floor(nSteps / stepsPerDay) + 1;
 
@@ -220,12 +228,14 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
     n_detected: new Int32Array(nReps), quarantine_days: new Float64Array(nReps),
     duration_days: new Float64Array(nReps), n_quarantined: new Int32Array(nReps),
     first_detect_day: new Float64Array(nReps), last_detect_day: new Float64Array(nReps),
+    n_pep_doses: new Int32Array(nReps),
     curves: Array.from({ length: nCurveReps }, () => new Float32Array(nDays)),
   };
 
   // work arrays reused across reps
   const state = new Int8Array(N), vax = new Uint8Array(N), timer = new Int32Array(N);
   const detectAt = new Int32Array(N), isolated = new Uint8Array(N), qUntil = new Int32Array(N);
+  const pepGiven = new Uint8Array(N), pepOffered = new Uint8Array(N), immune = new Uint8Array(N);
   const Pc = new Float64Array(nClasses), Pg = new Float64Array(p.n_grades);
   const active = new Int32Array(N), newly = new Int32Array(N), perm = new Int32Array(N);
   const cellStart = new Int32Array(nCells + 1);
@@ -250,6 +260,7 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
       return step + (d < dur - 1 ? d : dur - 1);
     };
     state.fill(S); vax.fill(0); isolated.fill(0); qUntil.fill(-1); cellN.fill(0);
+    pepGiven.fill(0); pepOffered.fill(0); immune.fill(0);
     for (let i = 0; i < N; i++) perm[i] = i;
     for (let i = N - 1; i > 0; i--) { const j = rng.randint(i + 1); const t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
     for (let k = 0; k < nVax; k++) vax[perm[k]] = 1;
@@ -265,7 +276,7 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
     }
 
     if (r < nCurveReps) out.curves[r][0] = I0;
-    let step = 0, qDays = 0, nNewU = 0, nNewV = 0, nDet = 0, nQ = 0, firstDet = -1, lastDet = -1;
+    let step = 0, qDays = 0, nNewU = 0, nNewV = 0, nDet = 0, nQ = 0, firstDet = -1, lastDet = -1, nPep = 0;
     while (step < nSteps) {
       Pc.fill(0); Pg.fill(0);
       let Ps = 0;
@@ -299,6 +310,7 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
               const rr = j + rng.randint(nc - j);
               const t = cellMem[base + j]; cellMem[base + j] = cellMem[base + rr]; cellMem[base + rr] = t;
               const a = cellMem[base + j];
+              if (immune[a]) continue;   // protected by PEP
               if (qUntil[a] > step && rng.random() * pr >= pq) continue;
               state[a] = E; newly[nNew++] = a;
             }
@@ -323,17 +335,29 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
             isolated[a] = 1; nDet++;
             if (firstDet < 0) firstDet = step * dt;
             lastDet = step * dt;
-            if (quarantine) {
-              let lo, hi, order;
-              if (qScope === 0) { lo = startC[classId[a]]; hi = startC[classId[a] + 1]; order = orderC; }
-              else if (qScope === 1) { lo = startG[gradeId[a]]; hi = startG[gradeId[a] + 1]; order = orderG; }
-              else { lo = 0; hi = N; order = null; }
+            if (pep) {
+              const [lo, hi] = scopeRange(pepScope, a);
               for (let m = lo; m < hi; m++) {
-                const b = order ? order[m] : m;
-                if (!vax[b] && (state[b] === S || state[b] === E)) {
+                const b = member(pepScope, m);
+                // one accept/refuse decision per student (refusers are not asked again)
+                if (!vax[b] && !pepOffered[b] && (state[b] === S || state[b] === E)) {
+                  pepOffered[b] = 1;
+                  if (rng.random() < pepUptake) {
+                    pepGiven[b] = 1; nPep++;
+                    if (state[b] === S && rng.random() < pepEff) immune[b] = 1;
+                  }
+                }
+              }
+            }
+            if (quarantine) {
+              // students already in quarantine keep their end date
+              const [lo, hi] = scopeRange(qScope, a);
+              for (let m = lo; m < hi; m++) {
+                const b = member(qScope, m);
+                if (!vax[b] && (state[b] === S || state[b] === E) && qUntil[b] <= step
+                    && !(pepSkipQ && pepGiven[b])) {
                   if (qUntil[b] < 0) nQ++;
-                  const nu = step + qSteps, prev = qUntil[b] > step ? qUntil[b] : step;
-                  qDays += (nu - prev) * dt; qUntil[b] = nu;
+                  qDays += qSteps * dt; qUntil[b] = step + qSteps;
                 }
               }
             }
@@ -358,6 +382,7 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
     out.new_unvax[r] = nNewU; out.new_vax[r] = nNewV; out.n_detected[r] = nDet;
     out.quarantine_days[r] = qDays; out.duration_days[r] = step * dt;
     out.n_quarantined[r] = nQ; out.first_detect_day[r] = firstDet; out.last_detect_day[r] = lastDet;
+    out.n_pep_doses[r] = nPep;
   }
   return out;
 }

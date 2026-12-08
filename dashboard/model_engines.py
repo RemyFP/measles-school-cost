@@ -6,15 +6,22 @@ rates, ABM settings) and returns the same structure, so the rest of the app
 (figures, statistics, costs) does not know which model produced the numbers:
 
     {"engine": key,
-     "scenarios": [{"vax_rate_pct", "quarantine", "role", "new_unvax", "new_vax",
-                    "first_detect_day", "last_detect_day",      # quarantine costs
-                    "quarantine_days", "n_quarantined"}, ...],  # None unless simulated
-     # role "rate": the vaccination scenarios with the selected quarantine
-     # (current rate first); role "quarantine" (ABM only): the current rate
-     # with each of the other quarantine approaches, for the cost table.
-     "curves": [[E+I per day] x n_curves],     # baseline scenario only
-     "curve_new_total": [new infections of each curve simulation],
+     "scenarios": [{"vax_rate_pct", "rate_index", "group", "quarantine", "pep",
+                    "new_unvax", "new_vax",
+                    "first_detect_day", "last_detect_day",
+                    "quarantine_days", "n_quarantined",     # None unless simulated
+                    "n_pep_doses",                          # None unless PEP group
+                    "curves": [[E+I per day] x n_curves], "curves_are_ma7",
+                    "curve_new_total": [new infections of each curve simulation]},
+                   ...],
      "timing": {"total_ms", "curves_ms", "scenario_ms": [...], "threads", "where"}}
+
+The scenarios are the grid  scenario groups x vaccination rates  (rate_index 0
+= current rate, then the counterfactual rates). The first scenario is the
+"base": the selected quarantine at the current rate.
+- ABM: groups "none", "class", "grade", "school" (quarantine approaches) and
+  "pep" (post-exposure vaccination of contacts, with the selected quarantine).
+- Compartmental: a single group "none" with quarantine None (not modelled).
 
 Scenarios are cached individually: changing one counterfactual vaccination
 rate only simulates that scenario (the others are identical, because each
@@ -100,8 +107,26 @@ ABM_PERIODS = {
 ABM_QUARANTINE = {"none": None, "class": 0, "grade": 1, "school": 2}
 QUARANTINE_LABELS = {"none": "No quarantine", "class": "Classmates quarantined",
                      "grade": "Grade quarantined", "school": "Whole school quarantined"}
+SCENARIO_GROUPS_ABM = ["none", "class", "grade", "school", "pep"]
+PEP_SETTING_KEYS = ("pep_scope", "pep_uptake", "pep_effectiveness", "pep_skip_quarantine")
 ABM_SETTINGS_DEFAULT = {"structure": "school", "periods": "natural_history",
-                        "isolation": True, "quarantine": "none"}
+                        "isolation": True, "quarantine": "none", "quarantine_days": 21.0,
+                        # PEP group only (see measles_abm.DEFAULT_ABM_PARAMS)
+                        "pep_scope": "school", "pep_uptake": 0.5, "pep_effectiveness": 0.83,
+                        "pep_skip_quarantine": True}
+
+
+def group_label(group: str | None, base_quarantine: str | None = None, short=False) -> str:
+    """Display name of a scenario group. The PEP group uses the selected
+    (base) quarantine approach."""
+    if group is None:
+        return "No quarantine (not modelled)"
+    if group == "pep":
+        q = base_quarantine or "none"
+        if q == "none":
+            return "PEP, no quarantine" if short else "Post-exposure vaccination (PEP), no quarantine"
+        return f"PEP + {QUARANTINE_LABELS[q].lower()}"
+    return QUARANTINE_LABELS[group]
 
 SCENARIO_CACHE_SIZE = 64
 
@@ -123,11 +148,26 @@ def _typed(params_dict: Mapping) -> dict:
     }
 
 
+def school_structure(params_dict: Mapping) -> dict:
+    """Number of grades, class size and mixing weights (class, grade, school)
+    from the dashboard parameters; defaults (measles_abm / ABM_STRUCTURES)
+    for keys that are absent. Weights are entered as integer percentages."""
+    out = {}
+    if params_dict.get("n_grades") is not None:
+        out["n_grades"] = int(params_dict["n_grades"])
+    if params_dict.get("class_size") is not None:
+        out["class_size"] = int(params_dict["class_size"])
+    if params_dict.get("mixing_weights_pct") is not None:
+        out["mixing_weights"] = tuple(float(w) / 100 for w in params_dict["mixing_weights_pct"])
+    return out
+
+
 def abm_params(params_dict: Mapping, vax_rate_pct: float, abm_settings: dict | None) -> dict:
     """Dashboard parameters + testing-panel ABM settings -> measles_abm params.
     (Mirrored in assets/engine_callbacks.js for the browser engines.)"""
     s = {**ABM_SETTINGS_DEFAULT, **(abm_settings or {})}
     q = ABM_QUARANTINE[s["quarantine"]]
+    pep = bool(s.get("pep", False))
     p = _typed(params_dict)
     periods = ABM_PERIODS[s["periods"]]
     out = {
@@ -141,7 +181,18 @@ def abm_params(params_dict: Mapping, vax_rate_pct: float, abm_settings: dict | N
         "isolation": bool(s["isolation"]) and s["periods"] != "exponential",
         "quarantine": q is not None,
         "quarantine_scope": 0 if q is None else q,
+        "quarantine_days": float(s["quarantine_days"]),
+        # PEP is offered to the students of the selected scope (class, grade
+        # or whole school) of each detected case
+        "pep": pep,
+        "pep_scope": ABM_QUARANTINE[s["pep_scope"]] if pep else 0,
+        "pep_uptake": float(s["pep_uptake"]) if pep else 0.0,
+        "pep_effectiveness": float(s["pep_effectiveness"]),
+        "pep_skip_quarantine": bool(s["pep_skip_quarantine"]),
     }
+    # school structure entered in the dashboard (epidemic parameters)
+    if s["structure"] == "school":
+        out.update(school_structure(params_dict))
     # dashboard incubation period outside the truncation bounds: widen them
     if "incubation_min_days" in out:
         out["incubation_min_days"] = min(out["incubation_min_days"], 0.5 * p["incubation_period"])
@@ -161,7 +212,7 @@ def _run_scenario(engine: str, params_dict: Mapping, rate: float, abm_settings: 
                   n_reps: int, n_curves: int, seed: int) -> dict:
     """One vaccination scenario (+ outbreak curves if n_curves > 0)."""
     curves = curve_new_total = curves_ms = None
-    q_days = n_q = None
+    q_days = n_q = n_pep = None
 
     if engine == "seir_py":
         if n_curves:
@@ -170,6 +221,7 @@ def _run_scenario(engine: str, params_dict: Mapping, rate: float, abm_settings: 
             t0 = time.perf_counter()
             graph_params: Any = dict(copy.deepcopy(params_dict))
             graph_params["simulation_seed"] = seed
+            graph_params["vax_prop"] = [rate / 100]
             exp = msp.DashboardExperiment(graph_params, n_curves)
             curves = exp.ma7_num_infected.data  # already a 7-day moving average
             curve_new_total = exp.total_new_cases.data
@@ -212,6 +264,8 @@ def _run_scenario(engine: str, params_dict: Mapping, rate: float, abm_settings: 
         first, last = r["first_detect_day"], r["last_detect_day"]
         # always "simulated": zeros without quarantine -> no quarantine cost
         q_days, n_q = r["quarantine_days"], r["n_quarantined"]
+        if prm["pep"]:
+            n_pep = r["n_pep_doses"]
         if n_curves:
             curves = r["curves"]
             curves[:, 0] = params_dict["I0"][0]
@@ -224,7 +278,8 @@ def _run_scenario(engine: str, params_dict: Mapping, rate: float, abm_settings: 
     return {
         "scenario": {"vax_rate_pct": rate, "new_unvax": _list(u), "new_vax": _list(v),
                      "first_detect_day": _list(first), "last_detect_day": _list(last),
-                     "quarantine_days": _list(q_days), "n_quarantined": _list(n_q)},
+                     "quarantine_days": _list(q_days), "n_quarantined": _list(n_q),
+                     "n_pep_doses": _list(n_pep)},
         "curves": _list(curves), "curve_new_total": _list(curve_new_total),
         "curves_are_ma7": curves_are_ma7, "curves_ms": curves_ms, "ms": ms,
     }
@@ -248,44 +303,59 @@ def _cached_scenario(key_parts: list, compute):
     return value, False
 
 
+def scenario_runs(model: str, vax_rates_pct: list[float], settings: dict | None) -> list[dict]:
+    """The scenario grid, base scenario first (mirrored in
+    assets/engine_callbacks.js). Each run: rate, rate_index, group and the
+    ABM settings to simulate with (None for compartmental engines). PEP
+    settings are only kept for the PEP group, so that changing them does not
+    invalidate the cached quarantine scenarios."""
+    if model != "abm":
+        return [{"rate": r, "rate_index": k, "group": None, "settings": None}
+                for k, r in enumerate(vax_rates_pct)]
+    sel = settings["quarantine"]
+    plain = {k: v for k, v in settings.items() if k not in PEP_SETTING_KEYS}
+    runs = []
+    for group in SCENARIO_GROUPS_ABM:
+        st = {**settings, "pep": True} if group == "pep" else {**plain, "quarantine": group}
+        for k, r in enumerate(vax_rates_pct):
+            runs.append({"rate": r, "rate_index": k, "group": group, "settings": st})
+    base = next(i for i, x in enumerate(runs) if x["group"] == sel and x["rate_index"] == 0)
+    return [runs[base]] + runs[:base] + runs[base + 1:]
+
+
 def run_server_engine(engine: str, params_dict: Mapping, vax_rates_pct: list[float],
                       abm_settings: dict, n_reps: int, n_curves: int, seed: int,
                       rerun: int = 0, use_cache: bool = True) -> dict:
     """`rerun` is part of the cache key: the re-run button recomputes everything."""
     t_start = time.perf_counter()
     model = ENGINES[engine][1]
-    settings = abm_settings if model == "abm" else None
-    # (rate, settings, role): vaccination scenarios with the selected
-    # quarantine, then (ABM) the current rate with the other quarantine options
-    runs = [(rate, settings, "rate") for rate in vax_rates_pct]
-    if model == "abm":
-        runs += [(vax_rates_pct[0], {**settings, "quarantine": q}, "quarantine")
-                 for q in ABM_QUARANTINE if q != settings["quarantine"]]
+    settings = {**ABM_SETTINGS_DEFAULT, **abm_settings} if model == "abm" else None
+    runs = scenario_runs(model, vax_rates_pct, settings)
     results, reused = [], []
-    for i, (rate, st, role) in enumerate(runs):
-        # curves for every current-rate run, so switching the selected
-        # quarantine reuses the cached scenarios
-        nc = n_curves if i == 0 or role == "quarantine" else 0
-        compute = lambda rate=rate, st=st, nc=nc: _run_scenario(  # noqa: E731
-            engine, params_dict, rate, st, n_reps, nc, seed)
+    for run in runs:
+        rate, st = run["rate"], run["settings"]
+        # curves for every scenario: the top graph can show any of them
+        compute = lambda rate=rate, st=st: _run_scenario(  # noqa: E731
+            engine, params_dict, rate, st, n_reps, n_curves, seed)
         if use_cache:
             r, hit = _cached_scenario(
-                [engine, dict(params_dict), st, float(rate), n_reps, nc, seed, rerun], compute)
+                [engine, dict(params_dict), st, float(rate), n_reps, n_curves, seed, rerun], compute)
         else:
             r, hit = compute(), False
         results.append(r)
         reused.append(hit)
-    scenarios = [{**r["scenario"], "role": role, "quarantine": st["quarantine"] if st else None}
-                 for r, (_, st, role) in zip(results, runs)]
+    scenarios = [{**r["scenario"], "rate_index": run["rate_index"], "group": run["group"],
+                  "quarantine": run["settings"]["quarantine"] if run["settings"] else None,
+                  "pep": run["group"] == "pep",
+                  "curves": r["curves"], "curves_are_ma7": r["curves_are_ma7"],
+                  "curve_new_total": r["curve_new_total"]}
+                 for r, run in zip(results, runs)]
 
-    base = results[0]
     return {
         "engine": engine,
         "scenarios": scenarios,
-        "curves": base["curves"],
-        "curves_are_ma7": base["curves_are_ma7"],
-        "curve_new_total": base["curve_new_total"],
-        "timing": {"total_ms": _ms(t_start), "curves_ms": base["curves_ms"],
+        "timing": {"total_ms": _ms(t_start), "curves_ms": (sum(r["curves_ms"] for r in results)
+                                                 if results[0]["curves_ms"] is not None else None),
                    "scenario_ms": [r["ms"] for r in results], "reused": reused,
                    "threads": numba.get_num_threads() if engine == "abm_numba_par" else 1,
                    "where": "server", "n_reps": n_reps},

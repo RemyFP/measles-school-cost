@@ -1,6 +1,6 @@
 from app import create_params_from_selectors, check_inputs_validity, \
-    update_graph, update_county_selector, update_school_selector, get_school_vax_rate, \
-    SELECTOR_DEFAULTS
+    update_county_selector, update_school_selector, get_school_vax_rate, \
+    update_cost_results, COST_INPUT_IDS, SELECTOR_DEFAULTS
 import pytest
 
 from contextvars import copy_context
@@ -54,7 +54,10 @@ input_1 = {
     "I0": 10,
     "R0": 3,
     "latent_period": 10,
-    "infectious_period": 5
+    "infectious_period": 5,
+    "outbreak_threshold": 10,
+    "vaccine_efficacy": 99.7,
+    "vaccinated_infectiousness": 95,
 }
 
 
@@ -72,3 +75,76 @@ def test_create_params_from_selectors(test_input):
 
 # Reproducibility of graph
 # Maybe check formatting
+
+def _run_callback(fn, *args, triggered="sim_results.data"):
+    def run():
+        context_value.set(AttributeDict(triggered_inputs=[{"prop_id": triggered, "value": None}]))
+        return fn(*args)
+    return copy_context().run(run)
+
+
+def _sim_results(engine):
+    import copy
+    import measles_single_population as msp
+    from model_engines import run_server_engine, ABM_SETTINGS_DEFAULT
+    params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
+    res = run_server_engine(engine, params, [85.0, 90.0, 95.0],
+                            {**ABM_SETTINGS_DEFAULT, "quarantine": "class"}, 200, 2, 1)
+    res.update(valid=True, I0=1, threshold=10, population=500, quarantine_scope="class")
+    return res
+
+
+@pytest.mark.parametrize("engine, n_default_cols", [("abm_numba", 6), ("seir_numba", 2)])
+def test_cost_results_columns(engine, n_default_cols):
+    res = _sim_results(engine)
+    costs = [None] * len(COST_INPUT_IDS)
+    out = _run_callback(update_cost_results, res, None, None, "cases", *costs, None)
+    table, notes, bar, cost_box, outcome_box, shown_opts, shown, added_opts, added = out
+    # base + 2 counterfactual rates + (ABM) 3 other groups at the current rate
+    assert len(shown) == len(shown_opts) == n_default_cols
+    assert len(added_opts) == len(res["scenarios"]) - 1 - n_default_cols
+    assert len(table.children.children[0].children.children) == 1 + 1 + n_default_cols
+    # hide one column and add another: kept when new results arrive
+    hidden, extra = shown[0], (added_opts[0]["value"] if added_opts else None)
+    prev = shown_opts
+    out2 = _run_callback(update_cost_results, res, shown[1:], [extra] if extra else [], "cases",
+                         *costs, prev)
+    assert out2[6] == shown[1:]
+    out3 = _run_callback(update_cost_results, res, shown[1:], [extra] if extra else [], "cases",
+                         *costs, prev)
+    assert hidden not in out3[6]
+    # every scenario is in the figures
+    n_points = sum(len(t.y) for t in bar.data) // max(len(bar.data), 1)
+    assert n_points == len(res["scenarios"])
+
+
+@pytest.mark.parametrize("structure, valid", [
+    ({"n_grades": 6, "class_size": 22, "mixing_weights_pct": [50, 20, 30]}, True),
+    ({"n_grades": 4, "class_size": 25, "mixing_weights_pct": [0, 0, 100]}, True),
+    ({"mixing_weights_pct": [50, 20, 20]}, False),          # sums to 90
+    ({"mixing_weights_pct": [50.5, 19.5, 30]}, False),      # not whole numbers
+    ({"n_grades": 0}, False),
+    ({"class_size": 2.5}, False),
+])
+def test_school_structure_validity(structure, valid):
+    params = {"I0": [1], "vax_prop": [0.85], "population": [500], **structure}
+    assert check_inputs_validity(params)[0] is valid
+
+
+@pytest.mark.parametrize("school, school_type", [
+    (None, "average"), ("", "average"),
+    ("Some School (Kindergarten)", "elementary"),
+    ("Some School (7th Grade)", "middle"),
+    ("St. Mary (North) (12th Grade)", "high"),
+    ("Some District (K-12)", "average"),
+    ("Some School", "average"),
+])
+def test_school_type_follows_selected_school(school, school_type):
+    from app import set_school_type
+    assert set_school_type(school) == school_type
+
+
+def test_caregiver_shares_follow_school_type():
+    from app import set_caregiver_shares
+    assert set_caregiver_shares("middle") == (1.0, 0.125)
+    assert set_caregiver_shares("average") == (0.731, 0.144)

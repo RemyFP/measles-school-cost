@@ -15,11 +15,15 @@ const toArr = (x) => (x === undefined || x === null ? null : Array.from(x));
 window.dash_clientside = Object.assign({}, window.dash_clientside, {
   engines: {
     // args: rerun clicks, params, valid, engine, structure, periods, isolation,
-    //       quarantine, nReps, counterfactual rates..., config (State, last)
+    //       quarantine, quarantine length, PEP scope, PEP uptake (%), PEP effectiveness (%),
+    //       PEP skip quarantine, nReps, counterfactual rates..., config (State, last)
     build_request: function (...args) {
       const config = args.pop();
-      const [rerun, params, valid, engine, structure, periods, isolation, quarantine, nReps,
-             ...cfRates] = args;
+      const [rerun, params, valid, engine, structure, periods, isolation, quarantine,
+             qDays, pepScope, pepUptake, pepEff, pepSkip, nReps, ...cfRates] = args;
+      const num = (x, dflt, lo, hi) =>
+        (x === null || x === undefined || x === "" || isNaN(x) || x < lo || x > hi ? dflt : Number(x));
+      const d = config.abm_settings_default;
       window.__measlesT0 = performance.now();
       const base = 100 * params.vax_prop[0];
       const rates = [Math.round(10 * base) / 10];
@@ -30,7 +34,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       return {
         engine: engine, valid: valid, params: params, vax_rates_pct: rates,
         abm_settings: { structure: structure, periods: periods,
-                        isolation: (isolation || []).includes("on"), quarantine: quarantine },
+                        isolation: (isolation || []).includes("on"), quarantine: quarantine,
+                        quarantine_days: num(qDays, d.quarantine_days, 1, 60),
+                        pep_scope: ["class", "grade", "school"].includes(pepScope) ? pepScope : d.pep_scope,
+                        pep_uptake: num(pepUptake, 100 * d.pep_uptake, 0, 100) / 100,
+                        pep_effectiveness: num(pepEff, 100 * d.pep_effectiveness, 0, 100) / 100,
+                        pep_skip_quarantine: (pepSkip || []).includes("on") },
         n_reps: Number(nReps), n_curves: config.n_curves, seed: config.seed,
         is_browser: config.browser_engines.includes(engine), rerun: rerun || 0,
       };
@@ -61,7 +70,19 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           }, config.abm_periods[s.periods], {
             isolation: s.isolation && s.periods !== "exponential",
             quarantine: q !== null, quarantine_scope: q === null ? 0 : q,
+            quarantine_days: s.quarantine_days,
+            // PEP is offered to the selected scope (class, grade, whole school)
+            pep: !!s.pep, pep_scope: s.pep ? config.abm_quarantine[s.pep_scope] : 0,
+            pep_uptake: s.pep ? s.pep_uptake : 0.0,
+            pep_effectiveness: s.pep_effectiveness,
+            pep_skip_quarantine: s.pep_skip_quarantine,
           });
+          // school structure entered in the dashboard (as model_engines.school_structure)
+          if (s.structure === "school") {
+            if (p.n_grades != null) common.n_grades = Math.round(p.n_grades);
+            if (p.class_size != null) common.class_size = Math.round(p.class_size);
+            if (p.mixing_weights_pct != null) common.mixing_weights = p.mixing_weights_pct.map((w) => w / 100);
+          }
           common.mixing_weights = Array.from(common.mixing_weights);
           if (common.incubation_min_days !== undefined) {
             common.incubation_min_days = Math.min(common.incubation_min_days, 0.5 * p.incubation_period);
@@ -71,24 +92,28 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         return common;
       };
 
-      // vaccination scenarios with the selected quarantine, then (ABM) the
-      // current rate with each other quarantine option (as in run_server_engine)
+      // scenario grid, base scenario first (as model_engines.scenario_runs)
       const sel = req.abm_settings.quarantine;
-      const runs = req.vax_rates_pct.map((rate) => ({ rate: rate, q: model === "abm" ? sel : null, role: "rate" }));
+      let runs = [];
       if (model === "abm") {
-        Object.keys(config.abm_quarantine).filter((q) => q !== sel).forEach((q) =>
-          runs.push({ rate: req.vax_rates_pct[0], q: q, role: "quarantine" }));
+        config.scenario_groups.forEach((g) => req.vax_rates_pct.forEach((rate, k) =>
+          runs.push({ rate: rate, rate_index: k, group: g, q: g === "pep" ? sel : g, pep: g === "pep" })));
+        const b = runs.findIndex((x) => x.group === sel && x.rate_index === 0);
+        runs = [runs[b]].concat(runs.slice(0, b), runs.slice(b + 1));
+      } else {
+        runs = req.vax_rates_pct.map((rate, k) => ({ rate: rate, rate_index: k, group: null, q: null, pep: false }));
       }
 
       const tStart = performance.now();
       const scenarios = [], scenarioMs = [], reused = [];
-      let curves = null, curveNewTotal = null, workersStarted = false;
+      let workersStarted = false;
       for (let i = 0; i < runs.length; i++) {
         const rate = runs[i].rate;
-        const common = buildCommon(Object.assign({}, req.abm_settings, { quarantine: runs[i].q || sel }));
+        const common = buildCommon(Object.assign({}, req.abm_settings,
+                                                 { quarantine: runs[i].q || sel, pep: runs[i].pep }));
         const prm = Object.assign({}, common, { vax_prop: rate / 100 });
-        // curves for every current-rate run, so switching quarantine reuses the cache
-        const nCurves = i === 0 || runs[i].role === "quarantine" ? req.n_curves : 0;
+        // curves for every scenario: the top graph can show any of them
+        const nCurves = req.n_curves;
         const key = JSON.stringify([req.engine, prm, req.n_reps, seed, nCurves, req.rerun]);
         let entry = SCENARIO_CACHE.get(key);
         reused.push(entry !== undefined);
@@ -108,26 +133,26 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
             // ABM: always "simulated" (zeros without quarantine -> no quarantine cost)
             quarantine_days: toArr(r.quarantine_days),
             n_quarantined: toArr(r.n_quarantined),
+            n_pep_doses: prm.pep ? toArr(r.n_pep_doses) : null,
           };
-          entry = { scenario: sc, ms: ms, curves: r.curves.map((c) => Array.from(c)) };
+          sc.curves = r.curves.map((c) => Array.from(c));
+          sc.curves_are_ma7 = false;
+          sc.curve_new_total = sc.new_unvax.slice(0, nCurves).map((u, k) => u + sc.new_vax[k]);
+          entry = { scenario: sc, ms: ms };
         } else {
           SCENARIO_CACHE.delete(key);   // re-insert below = most recently used
         }
         SCENARIO_CACHE.set(key, entry);
         while (SCENARIO_CACHE.size > SCENARIO_CACHE_SIZE) SCENARIO_CACHE.delete(SCENARIO_CACHE.keys().next().value);
         scenarioMs.push(entry.ms);
-        scenarios.push(Object.assign({}, entry.scenario, { role: runs[i].role, quarantine: runs[i].q }));
-        if (i === 0) {
-          curves = entry.curves;
-          curveNewTotal = entry.scenario.new_unvax.slice(0, nCurves)
-            .map((u, k) => u + entry.scenario.new_vax[k]);
-        }
+        scenarios.push(Object.assign({}, entry.scenario, {
+          rate_index: runs[i].rate_index, group: runs[i].group, quarantine: runs[i].q,
+          pep: runs[i].pep }));
       }
       return {
         engine: req.engine, valid: true, I0: p.I0[0], threshold: p.threshold_values[0],
         population: p.population[0], quarantine_scope: req.abm_settings.quarantine,
-        scenarios: scenarios, curves: curves, curves_are_ma7: false,
-        curve_new_total: curveNewTotal,
+        scenarios: scenarios,
         timing: {
           total_ms: Math.round(10 * (performance.now() - tStart)) / 10, curves_ms: null,
           scenario_ms: scenarioMs, reused: reused, threads: nWorkers, where: "browser", n_reps: req.n_reps,

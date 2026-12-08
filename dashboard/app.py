@@ -25,23 +25,24 @@ from randomgen import PCG64
 from app_static_graphics import navbar, bottom_info_section, \
     bottom_credits, school_outbreak_projections_header
 from app_dynamic_graphics import results_header, spaghetti_plot_section, \
-    dashboard_input_panel, cost_results_section
-from app_computation_functions import dashboard_results_fig, \
-    EMPTY_SPAGHETTI_PLOT_INFECTED_MA, \
-    dashboard_exceedance_prob_str,\
-    dashboard_percentiles_str, \
-    cost_results_table, cost_bar_fig, EMPTY_COST_BAR_FIG
+    dashboard_input_panel, cost_results_section, scenario_view_section, OUTCOME_OPTIONS
+from app_computation_functions import cost_results_table, cost_bar_fig, scenario_box_fig, \
+    EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG
 from app_selectors import SELECTOR_DEFAULTS, counterfactual_rate_inputs
-from cost_model import COST_PARAM_SPECS, COST_DEFAULTS, counterfactual_vax_rates, \
-    summarize_scenario
+from cost_model import COST_PARAM_SPECS, COST_DEFAULTS, ADULT_CASE_RATIO, \
+    counterfactual_vax_rates, summarize_scenario, compute_outbreak_costs, school_day_value, \
+    caregiver_shares, school_type_from_grade, DEFAULT_SCHOOL_TYPE
 import dash
 
 # Model-engine testing panel (compartmental vs ABM, Python vs JavaScript).
 # The simulation callbacks (formerly update_graph and
 # run_counterfactual_simulations) live in app_engines.py.
 from app_engines import engine_stores, engine_testing_accordion, timing_section, \
-    quarantine_input
-from model_engines import warm_up, QUARANTINE_LABELS
+    quarantine_input, pep_input
+from model_engines import warm_up, group_label, SCENARIO_GROUPS_ABM
+
+# Show the "Model Engine (testing)" and "Simulation time" panels
+SHOW_TESTING_PANELS = False
 
 DASHBOARD_CONFIG = {
     'num_simulations_graph': 20,
@@ -135,7 +136,12 @@ def get_county_subset_df(state_str, county_str) -> pd.DataFrame:
      Input('infectious_period_selector', 'value'),
      Input('threshold_selector', 'value'),
      Input('vaccine_efficacy_selector', 'value'),
-     Input('vaccinated_infectiousness_selector', 'value')]
+     Input('vaccinated_infectiousness_selector', 'value'),
+     Input('n_grades_selector', 'value'),
+     Input('class_size_selector', 'value'),
+     Input('mixing_class_selector', 'value'),
+     Input('mixing_grade_selector', 'value'),
+     Input('mixing_school_selector', 'value')]
 )
 def create_params_from_selectors(params_dict,
                                  school_size,
@@ -146,7 +152,12 @@ def create_params_from_selectors(params_dict,
                                  infectious_period,
                                  outbreak_threshold,
                                  vaccine_efficacy,
-                                 vaccinated_infectiousness):
+                                 vaccinated_infectiousness,
+                                 n_grades=None,
+                                 class_size=None,
+                                 mixing_class=None,
+                                 mixing_grade=None,
+                                 mixing_school=None):
     school_size = school_size if school_size is not None else SELECTOR_DEFAULTS['school_size']
     vax_rate_percent = vax_rate_percent if vax_rate_percent is not None else SELECTOR_DEFAULTS['vax_rate']
     I0 = I0 if I0 is not None else SELECTOR_DEFAULTS['I0']
@@ -171,6 +182,13 @@ def create_params_from_selectors(params_dict,
     params_dict['threshold_values'] = [int(outbreak_threshold)]
     params_dict['vaccine_efficacy'] = float(0.01 * vaccine_efficacy)
     params_dict['relative_infectiousness_vaccinated'] = float(1 - 0.01 * vaccinated_infectiousness)
+    # School structure (agent-based model only). Mixing weights are kept as
+    # entered (checked in check_inputs_validity), missing values -> defaults.
+    params_dict['n_grades'] = n_grades if n_grades is not None else SELECTOR_DEFAULTS['n_grades']
+    params_dict['class_size'] = class_size if class_size is not None else SELECTOR_DEFAULTS['class_size']
+    params_dict['mixing_weights_pct'] = [
+        w if w is not None else d for w, d in
+        zip((mixing_class, mixing_grade, mixing_school), SELECTOR_DEFAULTS['mixing_weights_pct'])]
 
     # Bug I got stuck on for awhile -- dcc.State can certainly handle dictionaries
     # HOWEVER -- callbacks always expect the return type to be a list or tuple
@@ -208,8 +226,35 @@ def check_inputs_validity(params_dict: dict) -> str:
         warning_str = "Invalid inputs: The number of initially infected students " \
                       "cannot exceed the number of unvaccinated students. Please adjust."
         return False, warning_str
+    elif not _school_structure_ok(params_dict):
+        return False, ("Invalid inputs: number of grades and class size must be positive whole "
+                       "numbers, and the mixing weights whole numbers that sum to 100%. "
+                       "Please adjust (Epidemic Parameters).")
     else:
         return True, ""
+
+
+def _is_int(x, lo, hi):
+    return isinstance(x, (int, float)) and float(x).is_integer() and lo <= x <= hi
+
+
+def _school_structure_ok(params_dict: dict) -> bool:
+    w = params_dict.get("mixing_weights_pct", SELECTOR_DEFAULTS["mixing_weights_pct"])
+    return (_is_int(params_dict.get("n_grades", 1), 1, 13)
+            and _is_int(params_dict.get("class_size", 1), 1, 100)
+            and all(_is_int(x, 0, 100) for x in w) and sum(w) == 100)
+
+
+@callback(Output('mixing_weights_sum', 'children'), Output('mixing_weights_sum', 'style'),
+          Input('mixing_class_selector', 'value'), Input('mixing_grade_selector', 'value'),
+          Input('mixing_school_selector', 'value'), State('mixing_weights_sum', 'style'))
+def show_mixing_weights_sum(w_class, w_grade, w_school, style):
+    w = [w_class, w_grade, w_school]
+    ok = all(_is_int(x, 0, 100) for x in w) and sum(w) == 100
+    total = sum(x for x in w if isinstance(x, (int, float)))
+    text = f"Sum: {total:g}%" + ("" if ok else " — must be whole numbers summing to 100%")
+    return text, {**(style or {}), "color": "inherit" if ok else "red",
+                  "font-weight": "400" if ok else "600"}
 
 
 # Counterfactual vaccination scenarios and costs
@@ -231,76 +276,186 @@ def reset_counterfactual_rates(vax_rate_pct):
     return counterfactual_vax_rates(vax_rate_pct, len(COUNTERFACTUAL_INPUT_IDS))
 
 
+@callback(Output('cost_school_day_value', 'value'), Input('state_selector', 'value'))
+def set_school_day_value(state):
+    """Value of a lost school day: per-pupil spending of the selected state,
+    US average when none is selected (users can then edit it)."""
+    return school_day_value(state)
+
+
+def _split_school_label(school_with_age_str: str) -> tuple[str, str]:
+    """'Name (Age Group)' -> ('Name', 'Age Group'); 'Name' -> ('Name', '')."""
+    if school_with_age_str.endswith(")") and " (" in school_with_age_str:
+        school, age_group = school_with_age_str.rsplit(" (", 1)
+        return school, age_group[:-1]
+    return school_with_age_str, ""
+
+
+@callback(Output('cost_school_type', 'value'), Input('school_selector', 'value'))
+def set_school_type(school_with_age_str):
+    """School type for the caregiver costs: from the grade of the selected
+    school's data, K-12 average when no school is selected (users can then
+    change it)."""
+    if not school_with_age_str:
+        return DEFAULT_SCHOOL_TYPE
+    return school_type_from_grade(_split_school_label(school_with_age_str)[1])
+
+
+@callback([Output('cost_caregiver_work_loss_prob', 'value'),
+           Output('cost_quarantine_caregiver_work_loss_prob', 'value')],
+          Input('cost_school_type', 'value'))
+def set_caregiver_shares(school_type):
+    """Caregivers staying home per case / per quarantined student for the
+    school type (users can then edit them)."""
+    shares = caregiver_shares(school_type)
+    return shares["caregiver_work_loss_prob"], shares["quarantine_caregiver_work_loss_prob"]
+
+
+SHORT_GROUP_LABELS = {"none": "No quarantine", "class": "Classmates quarantined",
+                      "grade": "Grade quarantined", "school": "Whole school quarantined"}
+
+
+def _short_group(group, base_q):
+    if group is None:
+        return "No quarantine (not modelled)"
+    if group == "pep":
+        return "PEP" if base_q in (None, "none") else f"PEP + {SHORT_GROUP_LABELS[base_q].lower()}"
+    return SHORT_GROUP_LABELS[group]
+
+
+def _scenario_key(s):
+    return f"{s.get('group')}|{s['rate_index']}"
+
+
+def _column_label(s, base_q, is_base=False):
+    return f"{s['vax_rate_pct']:g}% vaccinated" + (" (base)" if is_base else "") + \
+        "\n" + group_label(s.get("group"), base_q)
+
+
+def _sim_info(s):
+    """Simulated quarantine / PEP information for the cost model."""
+    if s.get("quarantine_days") is None:      # compartmental: not modelled
+        return None
+    return {"quarantine_days": s["quarantine_days"], "n_quarantined": s["n_quarantined"],
+            "n_pep_doses": s.get("n_pep_doses")}
+
+
+def _approx(x: float) -> str:
+    """Rounded for a statement in words."""
+    if x < 10:
+        return f"{x:.0f}"
+    step = 5 if x < 100 else 10 if x < 1000 else 100
+    return f"{step * round(x / step):,.0f}"
+
+
+def adult_cases_note(base_summary: dict, threshold: int) -> html.Div:
+    lo, hi = ADULT_CASE_RATIO
+    rng = base_summary["cases_range_if_outbreak"]
+    intro = ("Rough indication of spread outside the school (not modelled, not costed): "
+             f"in US measles cases reported since 2025, there were about {lo:g}–{hi:g} adult "
+             "cases (aged 20+) for every case aged 5–19 (CDC, preliminary data). ")
+    if rng is None:
+        text = intro + (f"In the base scenario, outbreaks rarely exceed {threshold} new "
+                        "infections, so few adult cases would be expected.")
+    else:
+        text = intro + (f"If an outbreak exceeds {threshold} new infections (likely "
+                        f"{rng[0]:,.0f}–{rng[1]:,.0f} school cases in the base scenario), this "
+                        f"would correspond to roughly {_approx(rng[0] * lo)}–{_approx(rng[1] * hi)} "
+                        "adult cases in the community.")
+    return html.Div(text, style={"margin-top": "0.4em"})
+
+
 @callback(
     [Output('cost_table', 'children'),
+     Output('cost_notes', 'children'),
      Output('cost_bar_chart', 'figure'),
-     Output('cost_cols_rates', 'options'),
-     Output('cost_cols_quarantine', 'options'),
-     Output('cost_cols_quarantine_box', 'style')],
-    [Input('baseline_sim_results', 'data'),
-     Input('counterfactual_sim_results', 'data'),
-     Input('cost_cols_rates', 'value'),
-     Input('cost_cols_quarantine', 'value')] +
-    [Input(input_id, 'value') for input_id in COST_INPUT_IDS.values()],
+     Output('cost_box_chart', 'figure'),
+     Output('outcome_box_chart', 'figure'),
+     Output('cost_cols_shown', 'options'),
+     Output('cost_cols_shown', 'value'),
+     Output('cost_cols_added', 'options'),
+     Output('cost_cols_added', 'value')],
+    [Input('sim_results', 'data'),
+     Input('cost_cols_shown', 'value'),
+     Input('cost_cols_added', 'value'),
+     Input('outcome_selector', 'value')] +
+    [Input(input_id, 'value') for input_id in COST_INPUT_IDS.values()] +
+    [State('cost_cols_shown', 'options')],
 )
-def update_cost_results(baseline, others, show_rates, show_quarantine, *cost_values):
-    """Arithmetic only (no simulation): changing a cost parameter or the
-    shown columns is instant.
+def update_cost_results(res, shown, added, outcome, *args):
+    """Arithmetic only (no simulation): changing a cost parameter, the shown
+    columns or the outcome is instant.
 
-    Columns: the current rate with the selected quarantine (always shown), the
-    counterfactual vaccination rates (same quarantine), then (ABM engines) the
-    current rate with each other quarantine approach."""
-    if baseline is None or others is None:
-        return "", EMPTY_COST_BAR_FIG, [], [], {"display": "none"}
+    Table columns: the base scenario (always), then by default the
+    counterfactual vaccination rates (same quarantine) and, for the ABM
+    engines, the other quarantine approaches and PEP at the current rate.
+    Each default column can be hidden; any other simulated scenario can be
+    added. Figures: every simulated scenario."""
+    *cost_values, prev_options = args
+    if not res or not res.get("valid"):
+        return "", "", EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG, EMPTY_BOX_FIG, [], [], [], []
 
     # Empty or out-of-range inputs fall back to the configured default
     cost_params = {
         key: COST_DEFAULTS[key] if value is None else float(value)
         for key, value in zip(COST_INPUT_IDS, cost_values)
     }
-    I0 = baseline["I0"]
+    I0, threshold = res["I0"], res["threshold"]
+    scen = res["scenarios"]
+    base, others = scen[0], scen[1:]
+    base_q = res.get("quarantine_scope") if base.get("group") is not None else None
+    by_key = {_scenario_key(s): s for s in others}
 
-    def q_label(s):
-        return QUARANTINE_LABELS[s["quarantine"]] if s.get("quarantine") \
-            else "No quarantine (not modelled)"
+    default_keys = [_scenario_key(s) for s in others
+                    if (s.get("group") == base.get("group") and s["rate_index"] > 0)
+                    or (s.get("group") != base.get("group") and s["rate_index"] == 0)]
+    shown_options = [{"label": " " + _column_label(by_key[k], base_q).replace("\n", ", "), "value": k}
+                     for k in default_keys]
+    added_options = [{"label": _column_label(s, base_q).replace("\n", ", "), "value": k}
+                     for k, s in by_key.items() if k not in default_keys]
+    if dash.ctx.triggered_id in (None, 'sim_results'):
+        # new results: keep hiding the columns the user hid, show new defaults
+        hidden = {o["value"] for o in (prev_options or [])} - set(shown or [])
+        shown = [k for k in default_keys if k not in hidden]
+        added = [k for k in (added or []) if k in by_key and k not in default_keys]
+    shown, added = shown or [], added or []
 
-    current = f"Current ({baseline['vax_rate_pct']:g}%)"
-    rate_cols = [s for s in others if s.get("role", "rate") == "rate"]
-    q_cols = [s for s in others if s.get("role") == "quarantine"]
-    columns = [(baseline, f"{current}\n{q_label(baseline)}")]
-    rate_options, q_options = [], []
-    for k, s in enumerate(rate_cols, start=1):
-        key = f"rate{k}"
-        rate_options.append({"label": f" {s['vax_rate_pct']:g}%", "value": key})
-        if show_rates is None or key in show_rates:
-            columns.append((s, f"{s['vax_rate_pct']:g}% vaccinated\n{q_label(s)}"))
-    for s in q_cols:
-        key = f"q:{s['quarantine']}"
-        q_options.append({"label": f" {QUARANTINE_LABELS[s['quarantine']]}", "value": key})
-        if show_quarantine is None or key in show_quarantine:
-            columns.append((s, f"{current}\n{q_label(s)}"))
+    columns = [(base, _column_label(base, base_q, is_base=True))] + \
+        [(by_key[k], _column_label(by_key[k], base_q)) for k in default_keys if k in shown] + \
+        [(by_key[k], _column_label(by_key[k], base_q)) for k in added if k in by_key]
+    summaries = [summarize_scenario(s["new_unvax"], s["new_vax"], I0, threshold,
+                                    cost_params, quarantine=_sim_info(s))
+                 for s, _ in columns]
+    table = cost_results_table(summaries, [lbl for _, lbl in columns], threshold)
 
-    def quarantine_info(s):
-        if s.get("quarantine_days") is not None:      # simulated (ABM)
-            return {"quarantine_days": s["quarantine_days"], "n_quarantined": s["n_quarantined"]}
-        return None                                   # compartmental: not modelled
-
-    summaries = [
-        summarize_scenario(s["new_unvax"], s["new_vax"], I0, baseline["threshold"],
-                           cost_params, quarantine=quarantine_info(s))
-        for s, _ in columns
-    ]
-    labels = [lbl for _, lbl in columns]
-    if baseline.get("quarantine_days") is not None:
-        note = ("Quarantine simulated by the agent-based model: unvaccinated contacts of a detected "
-                "case (classmates, grade or whole school) stay home 21 days after each exposure, "
-                "which also reduces transmission. “No quarantine” has no quarantine costs.")
+    if base.get("quarantine_days") is not None:
+        model_note = ("Quarantine and post-exposure vaccination (PEP) are simulated and also "
+                      "reduce transmission. “No quarantine” has no quarantine costs; PEP doses "
+                      "are only given in the PEP scenarios.")
     else:
-        note = ("No quarantine costs: the compartmental model does not simulate quarantine. "
-                "Use an ABM engine to compare quarantine options.")
-    return cost_results_table(summaries, labels, baseline["threshold"], note), \
-        cost_bar_fig(summaries, labels), rate_options, q_options, \
-        {} if q_options else {"display": "none"}
+        model_note = ("No quarantine or PEP: the compartmental model does not simulate them. "
+                      "Use an agent-based engine to compare quarantine options and PEP.")
+    notes = [html.Div(model_note, style={"font-style": "italic"}),
+             adult_cases_note(summaries[0], threshold)]
+
+    # Figures: every scenario, ordered by group then vaccination rate
+    order = SCENARIO_GROUPS_ABM if base.get("group") is not None else [None]
+    fig_scen = sorted(scen, key=lambda s: (order.index(s.get("group")), s["rate_index"]))
+    groups = [_short_group(s.get("group"), base_q) for s in fig_scen]
+    rates = [f"{s['vax_rate_pct']:g}%" for s in fig_scen]
+    rate_idx = [s["rate_index"] for s in fig_scen]
+    per_sim = [compute_outbreak_costs(s["new_unvax"], s["new_vax"], I0, cost_params,
+                                      quarantine=_sim_info(s)) for s in fig_scen]
+    fig_summaries = [{f"mean_{k}": float(np.mean(v)) for k, v in o.items()} for o in per_sim]
+    bar = cost_bar_fig(fig_summaries, groups, rates)
+    cost_box = scenario_box_fig([o["cost_total"] for o in per_sim], groups, rates, rate_idx,
+                                "Total cost per introduction ($)", money=True)
+    outcome = outcome or "cases"
+    outcome_label = next(o["label"] for o in OUTCOME_OPTIONS if o["value"] == outcome)
+    outcome_box = scenario_box_fig([o[outcome] for o in per_sim], groups, rates, rate_idx,
+                                   f"{outcome_label} per introduction")
+
+    return table, notes, bar, cost_box, outcome_box, shown_options, shown, added_options, added
 
 
 @callback(
@@ -359,12 +514,7 @@ def get_school_vax_rate(state_str,
         county_subset_df = get_county_subset_df(state_str, county_str)
 
         # Handle cases where age_group is present or ""
-        if ' (' in school_with_age_str:
-            school, age_group = school_with_age_str.split(' (')
-            age_group = age_group.rstrip(")")
-        else:
-            school = school_with_age_str
-            age_group = ""
+        school, age_group = _split_school_label(school_with_age_str)
 
         # Filter DataFrame based on the presence or absence of age_group
         df_school = county_subset_df.loc[
@@ -397,8 +547,6 @@ app.layout = dbc.Container(
     [
         dcc.Store(id="inputs_are_valid", data=True),
         dcc.Store(id="dashboard_params", data=copy.deepcopy(msp.DEFAULT_MSP_PARAMS)),
-        dcc.Store(id="baseline_sim_results", data=None),
-        dcc.Store(id="counterfactual_sim_results", data=None),
         *engine_stores(DASHBOARD_CONFIG["simulation_seed"]),
 
         dbc.Row([navbar], className="my-2"),
@@ -410,15 +558,24 @@ app.layout = dbc.Container(
             # Left section
             html.Br(),
 
-            dashboard_input_panel(testing_accordion=engine_testing_accordion(),
-                                  quarantine_input=quarantine_input()),
+            # The model engine (testing) and simulation time panels are kept in
+            # the layout for their callbacks, but hidden (SHOW_TESTING_PANELS):
+            # the dashboard runs with their defaults.
+            dashboard_input_panel(testing_accordion=html.Div(
+                                      engine_testing_accordion(),
+                                      style=None if SHOW_TESTING_PANELS else {"display": "none"}),
+                                  quarantine_input=quarantine_input(),
+                                  cost_group_extras={"Post-exposure vaccination (PEP)": pep_input}),
 
             dbc.Col([
-                timing_section(),
+                html.Div(timing_section(),
+                         style=None if SHOW_TESTING_PANELS else {"display": "none"}),
 
                 html.Br(),
 
                 school_outbreak_projections_header(),
+
+                scenario_view_section(),
 
                 html.Br(),
 
