@@ -8,4 +8,5 @@ __pycache__/
 # download them from the state sources listed in new_data/measles_dashboard_vax_data_update.md)
 dashboard/new_data/state_data/Colorado_CDPHE_Colorado_School_and_Childcare_Immunization_Facility_Data_(2023-24_school_year_through_2025-26_school_year).csv
 dashboard/new_data/state_data/Washington_3481175-2025-2026BuildingRates.xlsx
-dashboard/new_data/state_data/NewYork_School_Immunization_Survey___Beginning_2019-20_School_Year_20260806.csv
+dashboard/new_data/state_data/NewYork_School_Immunization_Survey___Beginning_2019-20_School_Year_2026*.csv
+dashboard/new_data/state_data/Louisiana_MMR - Download School Data.csv

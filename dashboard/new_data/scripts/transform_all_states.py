@@ -325,13 +325,19 @@ def transform_ky():
 
 
 def transform_la():
-    path = os.path.join(NEW_DATA, "Louisiana_Download School Data.csv")
-    df = pd.read_csv(path, encoding="utf-16", sep="\t")
-    latest = df[df["SchoolYear"] == "2024 - 2025"]
+    # Dec 2026 export (MMR measure selected on the LDH dashboard's download page):
+    # long format, one row per school x grade x year x vaccine. The rate sits in an
+    # unnamed column ("97.4%", 0.1% precision); suppressed / not-reported rows have
+    # it blank and say so in "Measure Values Failed Suppressed". Compared with the
+    # Aug 2026 wide export, LDH now suppresses more small schools (279 school-grades
+    # with a 2024-25 rate in August are suppressed in this export).
+    path = os.path.join(NEW_DATA, "Louisiana_MMR - Download School Data.csv")
+    df = pd.read_csv(path, encoding="utf-16", sep="\t", low_memory=False)
+    latest = df[(df["School Year"] == "2025 - 2026") & (df["Measure Name"] == "MMR Complete")]
     out = pd.DataFrame({
         "School District or Name": latest["School Name"],
         "County": latest["Parish"],
-        "MMR Vaccination Rate": parse_pct(latest["MMR (>=2)"]),
+        "MMR Vaccination Rate": parse_pct(latest["Unnamed: 6"]),
         "Age Group": latest["Grade"],
     })
     return finalize(out)
@@ -412,9 +418,9 @@ def transform_mn():
 
 
 def transform_ny():
-    path = os.path.join(NEW_DATA, "NewYork_School_Immunization_Survey___Beginning_2019-20_School_Year_20260806.csv")
-    df = pd.read_csv(path)
-    latest = df[df["Report Period"] == "2024-2025"]
+    path = os.path.join(NEW_DATA, "NewYork_School_Immunization_Survey___Beginning_2019-20_School_Year_20261208.csv")
+    df = pd.read_csv(path, low_memory=False)
+    latest = df[df["Report Period"] == "2025-2026"]
     # A handful of rows have every identifying field ("District", "County",
     # "Street", etc.) literally set to the string "ERROR: #N/A" -- a lookup
     # failure on NY's end. They have no usable identity, so drop them rather
@@ -422,12 +428,19 @@ def transform_ny():
     latest = latest[latest["County"] != "ERROR: #N/A"]
     school_name = latest["School Name"].fillna(latest["District"])
     facility_number = pd.to_numeric(latest["School ID"], errors="coerce")
+    # The Aug 2026 export gave rates as percent strings ("99.62%"); since the
+    # 2025-26 release NY publishes fractions rounded to 0.01 (0.99) for every year.
+    rate_raw = latest["Percent Immunized Measles"]
+    if rate_raw.astype(str).str.contains("%").any():
+        rate = parse_pct(rate_raw)
+    else:
+        rate = pd.to_numeric(rate_raw, errors="coerce") * 100
     out = pd.DataFrame({
         "Facility Number": facility_number,
         "School Type": latest["Type"],
         "School District or Name": school_name,
         "County": latest["County"].str.title(),
-        "MMR Vaccination Rate": parse_pct(latest["Percent Immunized Measles"]),
+        "MMR Vaccination Rate": rate,
         "Age Group": "All Grades",
         "_disambig": latest["Street"],
     })
