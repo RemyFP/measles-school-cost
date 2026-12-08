@@ -89,6 +89,66 @@ def school_day_value(state: str | None) -> float:
     return round(annual / SCHOOL_DAYS_PER_YEAR, 2)
 
 
+# Caregivers: age rules (Pike et al.) -> share of a school type's students
+CAREGIVER_RULES: dict = COST_CONFIG["caregivers"]
+SCHOOL_TYPES: dict = COST_CONFIG["school_types"]
+DEFAULT_SCHOOL_TYPE = "average"
+
+
+def _share_aged_at_most(max_age: float, first_grade: int, last_grade: int) -> float:
+    """Share of students in grades first..last (K = 0, equal enrollment per
+    grade) aged <= max_age (i.e. younger than max_age + 1), a student in
+    grade g being aged g + 5.5 to g + 6.5 during the school year."""
+    grades = np.arange(first_grade, last_grade + 1)
+    return float(np.mean(np.clip(max_age + 1 - (grades + 5.5), 0.0, 1.0)))
+
+
+def caregiver_shares(school_type: str | None) -> dict[str, float]:
+    """Caregivers staying home per case and per quarantined student for a
+    school type (unknown / None -> the K-12 average). From the age rules,
+    unless the type sets isolation_share / quarantine_share; the average type
+    is the mean of the other types weighted by their number of grades.
+    Rounded to 0.001."""
+    key = school_type if school_type in SCHOOL_TYPES else DEFAULT_SCHOOL_TYPE
+    if key == DEFAULT_SCHOOL_TYPE:
+        parts = [(spec["grades"][1] - spec["grades"][0] + 1, _type_shares(spec))
+                 for k, spec in SCHOOL_TYPES.items() if k != DEFAULT_SCHOOL_TYPE]
+        n = sum(w for w, _ in parts)
+        shares = {s: sum(w * sh[s] for w, sh in parts) / n for s in parts[0][1]}
+    else:
+        shares = _type_shares(SCHOOL_TYPES[key])
+    return {k: round(v, 3) for k, v in shares.items()}
+
+
+def _type_shares(spec: dict) -> dict[str, float]:
+    first, last = spec["grades"]
+    r = CAREGIVER_RULES
+    iso = spec.get("isolation_share",
+                   _share_aged_at_most(r["isolation_max_age"], first, last)
+                   / r["isolation_children_per_caregiver"])
+    quar = spec.get("quarantine_share",
+                    _share_aged_at_most(r["quarantine_max_age"], first, last)
+                    / r["quarantine_children_per_caregiver"])
+    return {"caregiver_work_loss_prob": iso, "quarantine_caregiver_work_loss_prob": quar}
+
+
+def school_type_from_grade(age_group: str | None) -> str:
+    """School type for the grade of a school's vaccination data:
+    Kindergarten / preschool / 1st-5th -> elementary, 6th-8th -> middle,
+    9th-12th -> high; anything else (K-12, All Grades, ...) -> average."""
+    text = (age_group or "").strip().lower()
+    if text.startswith("kindergarten") or "preschool" in text or "child care" in text:
+        return "elementary"
+    digits = "".join(ch for ch in text.split(" ")[0] if ch.isdigit())
+    if digits and text.endswith("grade"):
+        grade = int(digits)
+        for key, spec in SCHOOL_TYPES.items():
+            first, last = spec["grades"]
+            if key != DEFAULT_SCHOOL_TYPE and first <= grade <= last:
+                return key
+    return DEFAULT_SCHOOL_TYPE
+
+
 def counterfactual_vax_rates(baseline_pct: float, n: int = N_COUNTERFACTUALS) -> list[float]:
     """Rates (in %) k/(n+1) of the way from the baseline to 100%, k = 1..n.
     85 -> [90, 95] for n = 2. Rounded to 0.1%."""

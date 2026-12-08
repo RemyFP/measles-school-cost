@@ -45,57 +45,102 @@ n_scenarios = 2
 ratio_low = 0.75
 ratio_high = 1.0
 
+[caregivers]
+# Who needs a caregiver at home (Pike et al., Pediatrics 2021, and Ann Intern
+# Med 2026): sick children aged <= isolation_max_age (1 caregiver each);
+# quarantined (healthy) children aged <= quarantine_max_age, with one
+# caregiver per quarantine_children_per_caregiver children (siblings share a
+# caregiver; Pike et al. vary it from 2 to 4). Older children: no caregiver.
+# The share of a school's students covered follows from the grades of the
+# school type: a student in grade g (K = 0) is assumed to be aged g + 5.5 to
+# g + 6.5 during the school year (so half of 4th graders are 9 or younger and
+# half of 9th graders are 14 or younger), with equal enrollment per grade.
+isolation_max_age = 14
+isolation_children_per_caregiver = 1
+quarantine_max_age = 9
+quarantine_children_per_caregiver = 3
+
+[school_types]
+# School type -> [first grade, last grade] (K = 0). The type is set from the
+# grade of the selected school's vaccination data (Kindergarten -> elementary,
+# 7th grade -> middle, 12th grade -> high, ...), "average" when no school is
+# selected or the data cover all grades. Users can change it in the dashboard.
+# Optional isolation_share / quarantine_share override the age rules for a
+# type. "average" is the mean of the other types weighted by their number of
+# grades (equal enrollment per grade).
+average = { label = "Average (K-12)", grades = [0, 12] }
+elementary = { label = "Elementary (K-5)", grades = [0, 5] }
+# Middle school quarantine: the age rule (no caregiver from age 10) gives 0,
+# but many 11-14 year olds are not left home alone for weeks (Census 2010-11:
+# only 27-30% of children aged 12-14 regularly in self-care). Team decision
+# (2026-12): halfway between elementary (0.25) and high school (0).
+middle = { label = "Middle (6-8)", grades = [6, 8], quarantine_share = 0.125 }
+high = { label = "High (9-12)", grades = [9, 12] }
+
 # ---------------------------------------------------------------------------
 # Isolation of cases (school absence of the sick student)
 # ---------------------------------------------------------------------------
 [parameters.isolation_days_per_case]
-value = 7.3
+value = 6.9
 min = 0.0
 max = 21.0
 step = 0.1
 label = "School / work days missed per case"
 group = "Isolation of cases"
-source = """Pike et al. (2026, New Mexico 2025 outbreak): 7.3 school days missed
-per case. Already in school / work days: used directly (no calendar-day
-conversion). The same number of days is used for caregivers missing work
-(Pike et al. report 9.6 *calendar* days of work missed, ~ 7 work days)."""
+source = """9.6 calendar days away from work or school per confirmed case (95% CI
+9.3-11.7; Thorrington et al., PLoS One 2014, UK patient survey), as used by
+Pike et al. (Pediatrics 2021; Ann Intern Med 2026). Converted to school / work
+days: 9.6 x 5/7 = 6.9 (range 6.6-8.4). The same days are used for the student's
+lost school days and for the caregiver's lost work days. (A previous value of
+7.3 could not be traced to either Pike paper.)"""
 
+# ---------------------------------------------------------------------------
+# Caregivers of sick and quarantined students. Quarantine itself is only
+# simulated by the ABM engines (unvaccinated contacts stay home for the
+# quarantine length after a case is isolated; students already in quarantine
+# are not re-quarantined). Quarantine calendar days are converted to school /
+# work days with school_days_per_week / 7. Compartmental engines do not model
+# quarantine and have no quarantine costs.
+# ---------------------------------------------------------------------------
 [parameters.caregiver_work_loss_prob]
-value = 0.333
+value = 0.731
 min = 0.0
 max = 1.0
 step = 0.001
-label = "Share of cases with a caregiver missing work"
-group = "Isolation of cases"
-source = "1/3 (team decision, 2026-12; Pike et al. assume caregivers stay home for children under 9)."
+label = "Caregivers staying home per case"
+group = "Caregivers"
+source = """Set from the school type (see [caregivers] and [school_types]):
+Pike et al. assume one caregiver per case aged 14 or younger, none for older
+cases. Default = average over grades K-12 (9.5 / 13 grades)."""
+
+[parameters.quarantine_caregiver_work_loss_prob]
+value = 0.144
+min = 0.0
+max = 1.0
+step = 0.001
+label = "Caregivers staying home per quarantined student"
+group = "Caregivers"
+source = """Set from the school type (see [caregivers] and [school_types]):
+Pike et al. assume one caregiver per 3 quarantined children aged 9 or younger
+(siblings quarantined together share a caregiver), none for older children.
+Middle school set to 0.125 (team decision, between elementary and high
+school). Default = K-12 average: (6 x 0.25 + 3 x 0.125 + 4 x 0) / 13 = 0.144."""
 
 [parameters.caregiver_daily_wage]
-value = 250.0
+value = 280.0
 min = 0.0
 max = 2000.0
 step = 10.0
 label = "Caregiver lost productivity per work day ($)"
-group = "Isolation of cases"
-source = """PLACEHOLDER kept for now (approx. BLS median weekly earnings / 5).
-To be replaced by market + nonmarket productivity (Pike et al. method; values
-being checked by Mallory and Joe). Used for isolation and quarantine."""
-
-# ---------------------------------------------------------------------------
-# Quarantine (exclusion) of exposed unvaccinated students
-# ---------------------------------------------------------------------------
-[parameters.quarantine_caregiver_work_loss_prob]
-value = 0.333
-min = 0.0
-max = 1.0
-step = 0.001
-label = "Share of quarantined students with a caregiver missing work"
-group = "Quarantine of unvaccinated students"
-source = """1/3 (team decision, 2026-12). Quarantine itself is only simulated by
-the ABM engines (unvaccinated contacts stay home for the quarantine length
-after a case is isolated; students already in quarantine are not
-re-quarantined). Quarantine days are calendar days, converted to school /
-work days with school_days_per_week / 7. Compartmental engines do not model
-quarantine and have no quarantine costs."""
+group = "Caregivers"
+source = """Gross human capital approach, as in Pike et al. (Ann Intern Med 2026),
+with the tables of Kim (PharmacoEconomics 2023; supplement Tables B, D, E,
+2021 USD): median hourly earnings x 8 h x 1.234 (fringe benefits) + daily
+value of household production and caregiving. Ages 25-34: $223; 35-44: $249;
+45-54: $238; mean of the parent ages = $237 (2021 USD) x 1.188 (CPI-U all
+items, 2021 -> 2025, 270.97 -> 321.96) = $281 -> $280. Applies to every
+caregiver staying home, employed or not (household production is lost too).
+Used for isolation and quarantine."""
 
 # ---------------------------------------------------------------------------
 # Lost school days (cost to schools)

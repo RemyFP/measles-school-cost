@@ -21,7 +21,7 @@ from app_styles import BASE_FONT_FAMILY_STR, BASE_FONT_STYLE, SELECTOR_NOTE_STYL
 from app_computation_functions import dashboard_results_fig, \
     EMPTY_SPAGHETTI_PLOT_INFECTED_MA, dashboard_exceedance_prob_str, \
     dashboard_percentiles_str
-from app_selectors import counterfactual_rate_inputs
+from app_selectors import counterfactual_rate_inputs, COST_DROPDOWN_STYLE, COST_DROPDOWN_CLASS
 from model_engines import ENGINES, DEFAULT_ENGINE, ABM_STRUCTURES, ABM_PERIODS, \
     ABM_SCHOOL_BETA_MULTIPLIER, ABM_QUARANTINE, ABM_SETTINGS_DEFAULT, SCENARIO_GROUPS_ABM, \
     group_label, run_server_engine
@@ -148,7 +148,7 @@ def pep_input(label_style: dict, input_style: dict) -> list:
                               options=[{"label": "Classmates of the case", "value": "class"},
                                        {"label": "Grade of the case", "value": "grade"},
                                        {"label": "Whole school", "value": "school"}],
-                              style={"width": "14em", "textAlign": "left"}),
+                              className=COST_DROPDOWN_CLASS, style=COST_DROPDOWN_STYLE),
                  className=center),
         html.Div("PEP uptake (%)", style=label_style),
         html.Div(dcc.Input(id="pep_uptake", type="number", value=100 * d["pep_uptake"],

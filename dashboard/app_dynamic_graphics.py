@@ -18,9 +18,10 @@ from app_selectors import school_size_selector, \
     infectious_period_selector, threshold_selector, \
     vaccine_efficacy_selector, vaccinated_infectiousness_selector, \
     cost_param_inputs, counterfactual_rate_inputs, COST_INPUT_STYLE, \
+    COST_DROPDOWN_STYLE, COST_DROPDOWN_CLASS, \
     n_grades_selector, class_size_selector, mixing_weight_selectors
 from app_computation_functions import EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG
-from cost_model import COST_PARAM_SPECS
+from cost_model import COST_PARAM_SPECS, SCHOOL_TYPES, DEFAULT_SCHOOL_TYPE, CAREGIVER_RULES
 
 
 def results_header():
@@ -185,11 +186,33 @@ epi_params_accordion = html.Div(
     )
 )
 
+def school_type_input(label_style: dict, input_style: dict) -> list:
+    """School type dropdown, shown under the Caregivers heading: sets the
+    caregiver shares below (age rules of Pike et al.)."""
+    r = CAREGIVER_RULES
+    return [
+        html.H3(f"A caregiver stays home with each sick student aged "
+                f"{r['isolation_max_age']} or younger, and one caregiver per "
+                f"{r['quarantine_children_per_caregiver']} quarantined students aged "
+                f"{r['quarantine_max_age']} or younger (siblings share a caregiver). "
+                "The school type sets the shares below; it follows the grade of the "
+                "selected school (K-12 average otherwise).",
+                style={**SELECTOR_NOTE_STYLE, "line-height": "1.2", "margin-top": "0.4em"}),
+        html.Div("School type", style=label_style),
+        html.Div(dcc.Dropdown(id="cost_school_type", value=DEFAULT_SCHOOL_TYPE, clearable=False,
+                              searchable=False,
+                              options=[{"label": spec["label"], "value": key}
+                                       for key, spec in SCHOOL_TYPES.items()],
+                              className=COST_DROPDOWN_CLASS, style=COST_DROPDOWN_STYLE),
+                 className="d-flex justify-content-center"),
+    ]
+
+
 def cost_params_accordion(group_extras=None) -> html.Div:
     """Dropdown with all cost parameters (generated from cost_parameters.toml).
     group_extras: optional {group name: function(label_style, input_style) ->
     list of components} placed right below that group's heading."""
-    group_extras = group_extras or {}
+    group_extras = {"Caregivers": school_type_input, **(group_extras or {})}
     label_style = {"font-family": BASE_FONT_FAMILY_STR, "font-size": "13pt",
                    "margin-bottom": "0.2em", "margin-top": "0.6em"}
     group_style = {"font-family": BASE_FONT_FAMILY_STR, "font-size": "15pt",

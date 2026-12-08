@@ -131,3 +131,32 @@ def test_summary_has_ranges_over_all_simulations():
 
 def test_format_money_negative():
     assert cm.format_money(-76334) == "−" + cm.format_money(76334)
+
+
+@pytest.mark.parametrize("school_type, iso, quar", [
+    ("average", 0.731, 0.144),       # 9.5 / 13; (6 x 0.25 + 3 x 0.125) / 13
+    ("elementary", 1.0, 0.25),       # K-3 and half of 4th graders aged <= 9
+    ("middle", 1.0, 0.125),           # team decision
+    ("high", 0.125, 0.0),            # half of 9th graders aged <= 14
+    (None, 0.731, 0.144),
+])
+def test_caregiver_shares_by_school_type(school_type, iso, quar):
+    shares = cm.caregiver_shares(school_type)
+    assert shares["caregiver_work_loss_prob"] == pytest.approx(iso)
+    assert shares["quarantine_caregiver_work_loss_prob"] == pytest.approx(quar)
+
+
+def test_caregiver_share_defaults_match_average_school():
+    for key, value in cm.caregiver_shares(cm.DEFAULT_SCHOOL_TYPE).items():
+        assert cm.COST_DEFAULTS[key] == pytest.approx(value), key
+
+
+@pytest.mark.parametrize("grade, school_type", [
+    ("Kindergarten", "elementary"), ("5th Grade", "elementary"),
+    ("Child Care/Preschool", "elementary"), ("6th Grade", "middle"),
+    ("7th Grade", "middle"), ("9th Grade", "high"), ("12th Grade", "high"),
+    ("K-12", "average"), ("All Grades", "average"), ("All ages", "average"),
+    ("", "average"), (None, "average"),
+])
+def test_school_type_from_grade(grade, school_type):
+    assert cm.school_type_from_grade(grade) == school_type

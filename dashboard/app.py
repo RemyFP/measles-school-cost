@@ -30,7 +30,8 @@ from app_computation_functions import cost_results_table, cost_bar_fig, scenario
     EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG
 from app_selectors import SELECTOR_DEFAULTS, counterfactual_rate_inputs
 from cost_model import COST_PARAM_SPECS, COST_DEFAULTS, ADULT_CASE_RATIO, \
-    counterfactual_vax_rates, summarize_scenario, compute_outbreak_costs, school_day_value
+    counterfactual_vax_rates, summarize_scenario, compute_outbreak_costs, school_day_value, \
+    caregiver_shares, school_type_from_grade, DEFAULT_SCHOOL_TYPE
 import dash
 
 # Model-engine testing panel (compartmental vs ABM, Python vs JavaScript).
@@ -282,6 +283,34 @@ def set_school_day_value(state):
     return school_day_value(state)
 
 
+def _split_school_label(school_with_age_str: str) -> tuple[str, str]:
+    """'Name (Age Group)' -> ('Name', 'Age Group'); 'Name' -> ('Name', '')."""
+    if school_with_age_str.endswith(")") and " (" in school_with_age_str:
+        school, age_group = school_with_age_str.rsplit(" (", 1)
+        return school, age_group[:-1]
+    return school_with_age_str, ""
+
+
+@callback(Output('cost_school_type', 'value'), Input('school_selector', 'value'))
+def set_school_type(school_with_age_str):
+    """School type for the caregiver costs: from the grade of the selected
+    school's data, K-12 average when no school is selected (users can then
+    change it)."""
+    if not school_with_age_str:
+        return DEFAULT_SCHOOL_TYPE
+    return school_type_from_grade(_split_school_label(school_with_age_str)[1])
+
+
+@callback([Output('cost_caregiver_work_loss_prob', 'value'),
+           Output('cost_quarantine_caregiver_work_loss_prob', 'value')],
+          Input('cost_school_type', 'value'))
+def set_caregiver_shares(school_type):
+    """Caregivers staying home per case / per quarantined student for the
+    school type (users can then edit them)."""
+    shares = caregiver_shares(school_type)
+    return shares["caregiver_work_loss_prob"], shares["quarantine_caregiver_work_loss_prob"]
+
+
 SHORT_GROUP_LABELS = {"none": "No quarantine", "class": "Classmates quarantined",
                       "grade": "Grade quarantined", "school": "Whole school quarantined"}
 
@@ -485,12 +514,7 @@ def get_school_vax_rate(state_str,
         county_subset_df = get_county_subset_df(state_str, county_str)
 
         # Handle cases where age_group is present or ""
-        if ' (' in school_with_age_str:
-            school, age_group = school_with_age_str.split(' (')
-            age_group = age_group.rstrip(")")
-        else:
-            school = school_with_age_str
-            age_group = ""
+        school, age_group = _split_school_label(school_with_age_str)
 
         # Filter DataFrame based on the presence or absence of age_group
         df_school = county_subset_df.loc[

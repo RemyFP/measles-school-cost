@@ -129,3 +129,22 @@ def test_cost_results_columns(engine, n_default_cols):
 def test_school_structure_validity(structure, valid):
     params = {"I0": [1], "vax_prop": [0.85], "population": [500], **structure}
     assert check_inputs_validity(params)[0] is valid
+
+
+@pytest.mark.parametrize("school, school_type", [
+    (None, "average"), ("", "average"),
+    ("Some School (Kindergarten)", "elementary"),
+    ("Some School (7th Grade)", "middle"),
+    ("St. Mary (North) (12th Grade)", "high"),
+    ("Some District (K-12)", "average"),
+    ("Some School", "average"),
+])
+def test_school_type_follows_selected_school(school, school_type):
+    from app import set_school_type
+    assert set_school_type(school) == school_type
+
+
+def test_caregiver_shares_follow_school_type():
+    from app import set_caregiver_shares
+    assert set_caregiver_shares("middle") == (1.0, 0.125)
+    assert set_caregiver_shares("average") == (0.731, 0.144)

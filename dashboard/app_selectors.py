@@ -208,6 +208,11 @@ vaccinated_infectiousness_selector = dcc.Slider(
 from cost_model import COST_PARAM_SPECS, counterfactual_vax_rates
 
 COST_INPUT_STYLE = {**BASE_FONT_STYLE, 'textAlign': 'center', 'width': '10ch'}
+# Dropdowns among the cost parameters: same font, alignment and border as the
+# number inputs (rest of the look in assets/styles.css, class cost-dropdown)
+# (font set here too, so that the width in ch is measured at the inputs' font size)
+COST_DROPDOWN_STYLE = {**BASE_FONT_STYLE, 'width': '23ch', 'textAlign': 'center'}
+COST_DROPDOWN_CLASS = "cost-dropdown"
 
 cost_param_inputs = {
     key: dcc.Input(
