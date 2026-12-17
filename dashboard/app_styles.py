@@ -45,12 +45,12 @@ SPAGHETTI_PLOT_AXIS_CONFIG = {
     'showgrid': True,
     'gridcolor': "rgb(242,242,242)",
     'title_font': {
-        'size': 20,
+        'size': 16,
         'color': "black",
         'family': "Sans-serif"
     },
     'tickfont': {
-        'size': 16,
+        'size': 14,
         'color': "black",
         'family': "Sans-serif"
     },

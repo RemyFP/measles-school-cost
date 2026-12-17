@@ -10,36 +10,35 @@
 #   Some confusing stuff... e.g. remembering that some parameters are actually
 #   a LIST (but of 1 element, for 1 subpopulation)
 
-from dash import Dash, html, dcc, callback, Output, Input, State  # Patch
-import plotly.express as px
+from dash import Dash, html, dcc, callback, clientside_callback, ClientsideFunction, \
+    Output, Input, State
 import pandas as pd
 import numpy as np
 import copy
+import re
 import dash_bootstrap_components as dbc
 import measles_single_population as msp
-import measles_efficiency
 import subprocess
 
-from randomgen import PCG64
-
-from app_static_graphics import navbar, bottom_info_section, \
-    bottom_credits, school_outbreak_projections_header
-from app_dynamic_graphics import results_header, spaghetti_plot_section, \
-    dashboard_input_panel, cost_results_section, scenario_view_section, OUTCOME_OPTIONS
+from app_static_graphics import navbar, bottom_credits
+from app_dynamic_graphics import school_settings_panel, details_settings_panel, details_results
 from app_computation_functions import cost_results_table, cost_bar_fig, scenario_box_fig, \
     EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG
-from app_selectors import SELECTOR_DEFAULTS, counterfactual_rate_inputs
-from cost_model import COST_PARAM_SPECS, COST_DEFAULTS, ADULT_CASE_RATIO, \
-    counterfactual_vax_rates, summarize_scenario, compute_outbreak_costs, school_day_value, \
-    caregiver_shares, school_type_from_grade, DEFAULT_SCHOOL_TYPE
+from app_selectors import SELECTOR_DEFAULTS, comparison_rate_inputs
+from app_main_tab import main_results, cost_params_from_inputs, sim_info, school_rate, \
+    COST_INPUT_IDS, RATE_SLOTS
+from app_text import OUTCOMES, STRATEGIES, capitalize, strategy_label, rate_text
+from app_share import share_config, link_ids, parse_link, apply_values, RATE_IDS
+from cost_model import COST_DEFAULTS, ADULT_CASE_RATIO, N_COUNTERFACTUALS, \
+    summarize_scenario, compute_outbreak_costs, school_day_value, \
+    caregiver_shares, school_type_from_grade
 import dash
 
-# Model-engine testing panel (compartmental vs ABM, Python vs JavaScript).
-# The simulation callbacks (formerly update_graph and
-# run_counterfactual_simulations) live in app_engines.py.
+# Model-engine testing panel (compartmental vs ABM, Python vs JavaScript) and
+# simulation callbacks
 from app_engines import engine_stores, engine_testing_accordion, timing_section, \
-    quarantine_input, pep_input
-from model_engines import warm_up, group_label, SCENARIO_GROUPS_ABM
+    quarantine_length_input, pep_input, scenario_key, school_scenario
+from model_engines import warm_up, SCENARIO_GROUPS_ABM, ABM_SETTINGS_DEFAULT
 
 # Show the "Model Engine (testing)" and "Simulation time" panels
 SHOW_TESTING_PANELS = False
@@ -219,17 +218,21 @@ def check_inputs_validity(params_dict: dict) -> str:
         warning_str = "Invalid inputs: vaccination rate must be between 0-100%."
         return False, warning_str
     elif params_dict["I0"][0] < 0 or params_dict["population"][0] < 0:
-        warning_str = "Invalid inputs: school enrollment and students initially " \
-                      "infected must be positive whole numbers. Please adjust."
+        warning_str = "Invalid inputs: school enrollment and students infected " \
+                      "at the start must be positive whole numbers. Please adjust."
         return False, warning_str
+    elif params_dict["I0"][0] > 0 and int((1 - params_dict["vax_prop"][0]) * params_dict["population"][0]) == 0:
+        return False, ("Every student is vaccinated at this rate. The simulation starts with an infected "
+                       "unvaccinated student, so it cannot run. Enter a slightly lower vaccination rate "
+                       "to see what could happen.")
     elif params_dict["I0"][0] > int((1 - params_dict["vax_prop"][0]) * params_dict["population"][0]):
-        warning_str = "Invalid inputs: The number of initially infected students " \
+        warning_str = "Invalid inputs: The number of students infected at the start " \
                       "cannot exceed the number of unvaccinated students. Please adjust."
         return False, warning_str
     elif not _school_structure_ok(params_dict):
         return False, ("Invalid inputs: number of grades and class size must be positive whole "
                        "numbers, and the mixing weights whole numbers that sum to 100%. "
-                       "Please adjust (Epidemic Parameters).")
+                       "Please adjust (Epidemic settings).")
     else:
         return True, ""
 
@@ -257,28 +260,15 @@ def show_mixing_weights_sum(w_class, w_grade, w_school, style):
                   "font-weight": "400" if ok else "600"}
 
 
-# Counterfactual vaccination scenarios and costs
-################################################
+# Settings filled in automatically
+##################################
+# These do not run when the page is created (prevent_initial_call), so that
+# they do not overwrite the values restored from a shared link (app_share.py).
 
-COUNTERFACTUAL_INPUT_IDS = [inp.id for inp in counterfactual_rate_inputs]
-COST_INPUT_IDS = {key: f"cost_{key}" for key in COST_PARAM_SPECS}
-
-
-@callback(
-    [Output(input_id, 'value') for input_id in COUNTERFACTUAL_INPUT_IDS],
-    [Input('vax_rate_selector', 'value')],
-)
-def reset_counterfactual_rates(vax_rate_pct):
-    """When the baseline vaccination rate changes, reset the counterfactual
-    rates to 1/3, 2/3 ... of the way to 100% (users can then edit them)."""
-    if vax_rate_pct is None or not 0 <= vax_rate_pct <= 100:
-        return [dash.no_update] * len(COUNTERFACTUAL_INPUT_IDS)
-    return counterfactual_vax_rates(vax_rate_pct, len(COUNTERFACTUAL_INPUT_IDS))
-
-
-@callback(Output('cost_school_day_value', 'value'), Input('state_selector', 'value'))
+@callback(Output('cost_school_day_value', 'value'), Input('state_selector', 'value'),
+          prevent_initial_call=True)
 def set_school_day_value(state):
-    """Value of a lost school day: per-pupil spending of the selected state,
+    """Value of a missed school day: per-pupil spending of the selected state,
     US average when none is selected (users can then edit it)."""
     return school_day_value(state)
 
@@ -291,19 +281,20 @@ def _split_school_label(school_with_age_str: str) -> tuple[str, str]:
     return school_with_age_str, ""
 
 
-@callback(Output('cost_school_type', 'value'), Input('school_selector', 'value'))
+@callback(Output('cost_school_type', 'value'), Input('school_selector', 'value'),
+          prevent_initial_call=True)
 def set_school_type(school_with_age_str):
     """School type for the caregiver costs: from the grade of the selected
-    school's data, K-12 average when no school is selected (users can then
+    school's data, unchanged when no school is selected (users can then
     change it)."""
     if not school_with_age_str:
-        return DEFAULT_SCHOOL_TYPE
+        return dash.no_update
     return school_type_from_grade(_split_school_label(school_with_age_str)[1])
 
 
 @callback([Output('cost_caregiver_work_loss_prob', 'value'),
            Output('cost_quarantine_caregiver_work_loss_prob', 'value')],
-          Input('cost_school_type', 'value'))
+          Input('cost_school_type', 'value'), prevent_initial_call=True)
 def set_caregiver_shares(school_type):
     """Caregivers staying home per case / per quarantined student for the
     school type (users can then edit them)."""
@@ -311,33 +302,12 @@ def set_caregiver_shares(school_type):
     return shares["caregiver_work_loss_prob"], shares["quarantine_caregiver_work_loss_prob"]
 
 
-SHORT_GROUP_LABELS = {"none": "No quarantine", "class": "Classmates quarantined",
-                      "grade": "Grade quarantined", "school": "Whole school quarantined"}
+# Details tab: costs
+####################
 
-
-def _short_group(group, base_q):
-    if group is None:
-        return "No quarantine (not modelled)"
-    if group == "pep":
-        return "PEP" if base_q in (None, "none") else f"PEP + {SHORT_GROUP_LABELS[base_q].lower()}"
-    return SHORT_GROUP_LABELS[group]
-
-
-def _scenario_key(s):
-    return f"{s.get('group')}|{s['rate_index']}"
-
-
-def _column_label(s, base_q, is_base=False):
-    return f"{s['vax_rate_pct']:g}% vaccinated" + (" (base)" if is_base else "") + \
-        "\n" + group_label(s.get("group"), base_q)
-
-
-def _sim_info(s):
-    """Simulated quarantine / PEP information for the cost model."""
-    if s.get("quarantine_days") is None:      # compartmental: not modelled
-        return None
-    return {"quarantine_days": s["quarantine_days"], "n_quarantined": s["n_quarantined"],
-            "n_pep_doses": s.get("n_pep_doses")}
+def _column_label(s, pep_q, is_school=False):
+    return ("Your school now: " if is_school else "") + f"{s['vax_rate_pct']:g}% vaccinated\n" + \
+        strategy_label(s.get("group"), pep_q)
 
 
 def _approx(x: float) -> str:
@@ -351,15 +321,15 @@ def _approx(x: float) -> str:
 def adult_cases_note(base_summary: dict, threshold: int) -> html.Div:
     lo, hi = ADULT_CASE_RATIO
     rng = base_summary["cases_range_if_outbreak"]
-    intro = ("Rough indication of spread outside the school (not modelled, not costed): "
+    intro = ("Rough indication of spread outside the school (not simulated, not in the costs): "
              f"in US measles cases reported since 2025, there were about {lo:g}–{hi:g} adult "
              "cases (aged 20+) for every case aged 5–19 (CDC, preliminary data). ")
     if rng is None:
-        text = intro + (f"In the base scenario, outbreaks rarely exceed {threshold} new "
-                        "infections, so few adult cases would be expected.")
+        text = intro + (f"In your school now, outbreaks rarely reach {threshold} new "
+                        "cases, so there would be few adult cases.")
     else:
-        text = intro + (f"If an outbreak exceeds {threshold} new infections (likely "
-                        f"{rng[0]:,.0f}–{rng[1]:,.0f} school cases in the base scenario), this "
+        text = intro + (f"If an outbreak reaches {threshold} new cases (likely "
+                        f"{rng[0]:,.0f}–{rng[1]:,.0f} school cases in your school now), this "
                         f"would correspond to roughly {_approx(rng[0] * lo)}–{_approx(rng[1] * hi)} "
                         "adult cases in the community.")
     return html.Div(text, style={"margin-top": "0.4em"})
@@ -378,84 +348,110 @@ def adult_cases_note(base_summary: dict, threshold: int) -> html.Div:
     [Input('sim_results', 'data'),
      Input('cost_cols_shown', 'value'),
      Input('cost_cols_added', 'value'),
-     Input('outcome_selector', 'value')] +
+     Input('outcome_selector', 'value'),
+     Input('strategy_selector', 'value')] +
     [Input(input_id, 'value') for input_id in COST_INPUT_IDS.values()] +
     [State('cost_cols_shown', 'options')],
 )
-def update_cost_results(res, shown, added, outcome, *args):
+def update_cost_results(res, shown, added, outcome, strategy, *args):
     """Arithmetic only (no simulation): changing a cost parameter, the shown
     columns or the outcome is instant.
 
-    Table columns: the base scenario (always), then by default the
-    counterfactual vaccination rates (same quarantine) and, for the ABM
-    engines, the other quarantine approaches and PEP at the current rate.
+    Table columns: the school's current situation (always), then by default
+    the comparison vaccination rates (same response) and, for the ABM engines,
+    the other responses at the current rate.
     Each default column can be hidden; any other simulated scenario can be
     added. Figures: every simulated scenario."""
     *cost_values, prev_options = args
     if not res or not res.get("valid"):
         return "", "", EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG, EMPTY_BOX_FIG, [], [], [], []
 
-    # Empty or out-of-range inputs fall back to the configured default
-    cost_params = {
-        key: COST_DEFAULTS[key] if value is None else float(value)
-        for key, value in zip(COST_INPUT_IDS, cost_values)
-    }
+    cost_params = cost_params_from_inputs(cost_values)
     I0, threshold = res["I0"], res["threshold"]
     scen = res["scenarios"]
-    base, others = scen[0], scen[1:]
-    base_q = res.get("quarantine_scope") if base.get("group") is not None else None
-    by_key = {_scenario_key(s): s for s in others}
+    base = school_scenario(scen, strategy)
+    others = [s for s in scen if s is not base]
+    pep_q = res.get("quarantine_scope") if base.get("group") is not None else None
+    by_key = {scenario_key(s): s for s in others}
 
-    default_keys = [_scenario_key(s) for s in others
+    default_keys = [scenario_key(s) for s in others
                     if (s.get("group") == base.get("group") and s["rate_index"] > 0)
                     or (s.get("group") != base.get("group") and s["rate_index"] == 0)]
-    shown_options = [{"label": " " + _column_label(by_key[k], base_q).replace("\n", ", "), "value": k}
+    shown_options = [{"label": " " + _column_label(by_key[k], pep_q).replace("\n", ", "), "value": k}
                      for k in default_keys]
-    added_options = [{"label": _column_label(s, base_q).replace("\n", ", "), "value": k}
+    added_options = [{"label": _column_label(s, pep_q).replace("\n", ", "), "value": k}
                      for k, s in by_key.items() if k not in default_keys]
-    if dash.ctx.triggered_id in (None, 'sim_results'):
+    if dash.ctx.triggered_id in (None, 'sim_results', 'strategy_selector'):
         # new results: keep hiding the columns the user hid, show new defaults
         hidden = {o["value"] for o in (prev_options or [])} - set(shown or [])
         shown = [k for k in default_keys if k not in hidden]
         added = [k for k in (added or []) if k in by_key and k not in default_keys]
     shown, added = shown or [], added or []
 
-    columns = [(base, _column_label(base, base_q, is_base=True))] + \
-        [(by_key[k], _column_label(by_key[k], base_q)) for k in default_keys if k in shown] + \
-        [(by_key[k], _column_label(by_key[k], base_q)) for k in added if k in by_key]
+    columns = [(base, _column_label(base, pep_q, is_school=True))] + \
+        [(by_key[k], _column_label(by_key[k], pep_q)) for k in default_keys if k in shown] + \
+        [(by_key[k], _column_label(by_key[k], pep_q)) for k in added if k in by_key]
     summaries = [summarize_scenario(s["new_unvax"], s["new_vax"], I0, threshold,
-                                    cost_params, quarantine=_sim_info(s))
+                                    cost_params, quarantine=sim_info(s))
                  for s, _ in columns]
     table = cost_results_table(summaries, [lbl for _, lbl in columns], threshold)
 
     if base.get("quarantine_days") is not None:
-        model_note = ("Quarantine and post-exposure vaccination (PEP) are simulated and also "
-                      "reduce transmission. “No quarantine” has no quarantine costs; PEP doses "
-                      "are only given in the PEP scenarios.")
+        model_note = ("Quarantine and vaccination after exposure are simulated, so they also "
+                      "reduce spread. Doses after exposure are only given in those scenarios.")
     else:
-        model_note = ("No quarantine or PEP: the compartmental model does not simulate them. "
-                      "Use an agent-based engine to compare quarantine options and PEP.")
-    notes = [html.Div(model_note, style={"font-style": "italic"}),
+        model_note = ("The compartmental model does not simulate quarantine or vaccination after "
+                      "exposure. Use an agent-based engine to compare them.")
+    notes = [html.Div(model_note),
              adult_cases_note(summaries[0], threshold)]
 
     # Figures: every scenario, ordered by group then vaccination rate
     order = SCENARIO_GROUPS_ABM if base.get("group") is not None else [None]
     fig_scen = sorted(scen, key=lambda s: (order.index(s.get("group")), s["rate_index"]))
-    groups = [_short_group(s.get("group"), base_q) for s in fig_scen]
+    groups = [strategy_label(s.get("group"), pep_q) for s in fig_scen]
     rates = [f"{s['vax_rate_pct']:g}%" for s in fig_scen]
     rate_idx = [s["rate_index"] for s in fig_scen]
     per_sim = [compute_outbreak_costs(s["new_unvax"], s["new_vax"], I0, cost_params,
-                                      quarantine=_sim_info(s)) for s in fig_scen]
+                                      quarantine=sim_info(s)) for s in fig_scen]
     fig_summaries = [{f"mean_{k}": float(np.mean(v)) for k, v in o.items()} for o in per_sim]
     bar = cost_bar_fig(fig_summaries, groups, rates)
     cost_box = scenario_box_fig([o["cost_total"] for o in per_sim], groups, rates, rate_idx,
-                                "Total cost per introduction ($)", money=True)
+                                "Total cost ($)", money=True)
     outcome = outcome or "cases"
-    outcome_label = next(o["label"] for o in OUTCOME_OPTIONS if o["value"] == outcome)
     outcome_box = scenario_box_fig([o[outcome] for o in per_sim], groups, rates, rate_idx,
-                                   f"{outcome_label} per introduction")
+                                   capitalize(OUTCOMES[outcome]))
 
     return table, notes, bar, cost_box, outcome_box, shown_options, shown, added_options, added
+
+
+# School lookup: nothing is selected until the user chooses
+#########################################################
+
+def county_options(state: str) -> list[str]:
+    return sorted(state_to_df_map[state]["County"].dropna().unique())
+
+
+def school_options(state: str, county: str) -> list[str]:
+    df = get_county_subset_df(state, county)
+    df_sort = pd.merge(
+        df, df_sort_grades,
+        left_on='Age Group', right_on='Grade', how='left')
+    df_sort = df_sort.sort_values(by=['School District or Name', 'grade_sort_order'])
+    return [
+        f"{name} ({age_group})" if pd.notna(age_group) and age_group != "" else f"{name}"
+        for name, age_group in zip(df_sort["School District or Name"], df_sort["Age Group"])
+    ]
+
+
+def reported_vax_rate(state: str, county: str, school_with_age_str: str) -> float:
+    """MMR vaccination rate (%) in the data for a school option."""
+    df = get_county_subset_df(state, county)
+    school, age_group = _split_school_label(school_with_age_str)
+    ages = df['Age Group'].fillna("")
+    # names that themselves end with parentheses, without an age group
+    match = ((df['School District or Name'] == school) & (ages == age_group)) | \
+        ((df['School District or Name'] == school_with_age_str) & (ages == ""))
+    return float(df.loc[match, 'MMR Vaccination Rate'].values[0])
 
 
 @callback(
@@ -465,10 +461,7 @@ def update_cost_results(res, shown, added, outcome, *args):
     prevent_initial_call=True
 )
 def update_county_selector(state):
-    new_county_options = sorted(state_to_df_map[state]["County"].unique())
-    default_county_displayed = new_county_options[0]
-
-    return new_county_options, default_county_displayed
+    return (county_options(state) if state else []), None
 
 
 @callback(
@@ -479,24 +472,7 @@ def update_county_selector(state):
     prevent_initial_call=True
 )
 def update_school_selector(state, county):
-    df = get_county_subset_df(state, county)
-    df_sort = pd.merge(
-        df, df_sort_grades,
-        left_on='Age Group', right_on='Grade', how='left')
-    df_sort.sort_values(
-        by=['School District or Name', 'grade_sort_order'], 
-        ascending=[True, True], inplace=True)
-    new_school_options = [
-        f"{name} ({age_group})" if pd.notna(age_group) and age_group != "" else f"{name}"
-        for name, age_group in zip(df_sort["School District or Name"], df_sort["Age Group"])
-    ]
-    # new_school_options = sorted(
-    #     f"{name} ({age_group})" if pd.notna(age_group) and age_group != "" else f"{name}"
-    #     for name, age_group in zip(df["School District or Name"], df["Age Group"])
-    # )
-    default_school_displayed = new_school_options[0]
-
-    return new_school_options, default_school_displayed
+    return (school_options(state, county) if state and county else []), None
 
 
 @callback(
@@ -509,27 +485,91 @@ def update_school_selector(state, county):
 def get_school_vax_rate(state_str,
                         county_str,
                         school_with_age_str) -> float:
-    if school_with_age_str:
+    if not school_with_age_str:
+        return [dash.no_update]
+    return [reported_vax_rate(state_str, county_str, school_with_age_str)]
 
-        county_subset_df = get_county_subset_df(state_str, county_str)
 
-        # Handle cases where age_group is present or ""
-        school, age_group = _split_school_label(school_with_age_str)
+DISTRICT_PATTERN = re.compile(r"\b(ISD|CSD|USD|District)\b", re.IGNORECASE)
 
-        # Filter DataFrame based on the presence or absence of age_group
-        df_school = county_subset_df.loc[
-            (county_subset_df['School District or Name'] == school) &
-            ((county_subset_df['Age Group'] == age_group) | (
-                    pd.isna(county_subset_df['Age Group']) & (age_group == "")))
-            ]
 
-        school_vax_rate_pct = df_school['MMR Vaccination Rate'].values[0]
+def is_district(state: str, school: str) -> bool:
+    """Rates of the Kansas data and of names such as "... ISD" are district averages."""
+    return state == "Kansas" or bool(DISTRICT_PATTERN.search(school))
 
-        return [school_vax_rate_pct]
 
-    else:
+@callback(
+    [Output("school_strip_text", "children"), Output("lookup_note", "children")],
+    [Input("state_selector", "value"), Input("county_selector", "value"),
+     Input("school_selector", "value"), Input("school_size_selector", "value"),
+     Input("vax_rate_selector", "value"), Input("strategy_selector", "value")])
+def describe_school(state, county, school, size, vax_rate, strategy):
+    """School line above both tabs, and note under the lookup."""
+    size = SELECTOR_DEFAULTS["school_size"] if size is None else size
+    vax_rate = SELECTOR_DEFAULTS["vax_rate"] if vax_rate is None else vax_rate
+    note, name, rate_note = "", "Your school", ""
+    if state and county and school and school in school_options(state, county):
+        name = school
+        reported = reported_vax_rate(state, county, school)
+        if abs(reported - vax_rate) > 1e-6:
+            rate_note = f" (reported: {rate_text(school_rate(reported))})"
+        note = [html.Div("This rate is a district average. Individual schools may be higher or lower.")
+                if is_district(state, school) else None,
+                html.Div(html.B("Check the enrollment below: it is not filled in automatically."))]
+    text = f": {size:,} students, {rate_text(school_rate(vax_rate))} vaccinated{rate_note}, " \
+           f"{STRATEGIES[strategy].lower()}"
+    return [html.B(name), text], note
 
-        return [SELECTOR_DEFAULTS["vax_rate"]]
+
+# Custom settings: notice above the results, with a reset button
+################################################################
+
+EPIDEMIC_DEFAULTS = {
+    "R0_selector": SELECTOR_DEFAULTS["R0"], "latent_period_selector": SELECTOR_DEFAULTS["latent_period"],
+    "infectious_period_selector": SELECTOR_DEFAULTS["infectious_period"],
+    "threshold_selector": SELECTOR_DEFAULTS["outbreak_threshold"],
+    "vaccine_efficacy_selector": SELECTOR_DEFAULTS["vaccine_efficacy_selector"],
+    "vaccinated_infectiousness_selector": SELECTOR_DEFAULTS["vaccinated_infectiousness_selector"],
+    "quarantine_length": ABM_SETTINGS_DEFAULT["quarantine_days"],
+    "n_grades_selector": SELECTOR_DEFAULTS["n_grades"], "class_size_selector": SELECTOR_DEFAULTS["class_size"],
+    **{f"mixing_{k}_selector": w for k, w in zip(("class", "grade", "school"),
+                                                 SELECTOR_DEFAULTS["mixing_weights_pct"])},
+}
+PEP_DEFAULTS = {
+    "abm_quarantine": ABM_SETTINGS_DEFAULT["quarantine"], "pep_scope": ABM_SETTINGS_DEFAULT["pep_scope"],
+    "pep_uptake": round(100 * ABM_SETTINGS_DEFAULT["pep_uptake"]),
+    "pep_effectiveness": round(100 * ABM_SETTINGS_DEFAULT["pep_effectiveness"]),
+    "pep_skip_quarantine": ["on"] if ABM_SETTINGS_DEFAULT["pep_skip_quarantine"] else [],
+}
+CUSTOM_IDS = list(EPIDEMIC_DEFAULTS) + list(PEP_DEFAULTS) + list(COST_INPUT_IDS.values())
+
+
+def default_settings(state, school_type) -> list:
+    """Defaults of CUSTOM_IDS, for this state and school type."""
+    costs = {**COST_DEFAULTS, "school_day_value": school_day_value(state), **caregiver_shares(school_type)}
+    return [*EPIDEMIC_DEFAULTS.values(), *PEP_DEFAULTS.values(), *[costs[k] for k in COST_INPUT_IDS]]
+
+
+@callback([Output("custom_settings", "style"), Output("custom_settings_text", "children")],
+          [Input("state_selector", "value"), Input("cost_school_type", "value")] +
+          [Input(i, "value") for i in CUSTOM_IDS])
+def show_custom_settings(state, school_type, *values):
+    changed = [v is not None and v != d for v, d in zip(values, default_settings(state, school_type))]
+    n_epi, n_pep = len(EPIDEMIC_DEFAULTS), len(PEP_DEFAULTS)
+    names = [name for name, flags in (("epidemic", changed[:n_epi]),
+                                      ("vaccination after exposure", changed[n_epi:n_epi + n_pep]),
+                                      ("cost", changed[n_epi + n_pep:])) if any(flags)]
+    return {} if names else {"display": "none"}, f"Using custom settings: {', '.join(names)}. "
+
+
+@callback([Output(i, "value", allow_duplicate=True) for i in CUSTOM_IDS],
+          Input("custom_settings_reset", "n_clicks"),
+          [State("state_selector", "value"), State("cost_school_type", "value")],
+          prevent_initial_call=True)
+def reset_custom_settings(n, state, school_type):
+    if not n:
+        raise dash.exceptions.PreventUpdate
+    return default_settings(state, school_type)
 
 
 result = subprocess.run("git symbolic-ref -q --short HEAD || git describe --tags --exact-match",
@@ -543,59 +583,107 @@ app.title = f"epiENGAGE Measles Outbreak Simulator v-{version}"
 
 # Google Analytics removed in this test copy (would report to the production property)
 
-app.layout = dbc.Container(
-    [
+
+def school_bar():
+    """School, response and buttons: above both tabs."""
+    return html.Div([
+        html.Div(id="school_strip_text", className="school-strip-text"),
+        html.Div([
+            html.Button("Edit school", id="edit_school", className="strip-button phone-only", n_clicks=0,
+                        **{"aria-expanded": "false", "aria-controls": "settings_body"}),
+            html.Button("Copy link", id="copy_link", className="strip-button", n_clicks=0,
+                        title="Copy a link to this page with your settings"),
+            html.Button("Print summary", id="print_summary", className="strip-button", n_clicks=0,
+                        title="Print one page, or save it as a PDF"),
+            html.Span(id="copy_status", role="status", className="caption"),
+        ], className="strip-buttons no-print"),
+    ], className="school-strip")
+
+
+def page_content():
+    """The whole page with the default values. The testing panels are kept in
+    the layout for their callbacks, but hidden (SHOW_TESTING_PANELS)."""
+    hidden = None if SHOW_TESTING_PANELS else {"display": "none"}
+    return html.Div([
         dcc.Store(id="inputs_are_valid", data=True),
         dcc.Store(id="dashboard_params", data=copy.deepcopy(msp.DEFAULT_MSP_PARAMS)),
+        dcc.Store(id="rate_rows", data={"shown": [k <= N_COUNTERFACTUALS for k in RATE_SLOTS],
+                                        "edited": [False] * len(RATE_SLOTS)}),
+        dcc.Store(id="share_config"), dcc.Store(id="share_url"),
+        # comparison rates of the full grid of simulations (see manage_comparison_rates)
+        dcc.Store(id="grid_rates", data=[inp.value for inp in comparison_rate_inputs]),
+        dcc.Store(id="grid_pending", data=[inp.value for inp in comparison_rate_inputs]),
+        dcc.Store(id="g1_quick"), dcc.Store(id="grid_release"),
         *engine_stores(DASHBOARD_CONFIG["simulation_seed"]),
 
-        dbc.Row([navbar], className="my-2"),
-        html.Br(),
-        html.Br(),
+        school_bar(),
+        html.Div([html.Span(id="custom_settings_text"),
+                  html.Button("Reset to defaults", id="custom_settings_reset",
+                              className="link-button no-print", n_clicks=0)],
+                 id="custom_settings", className="differs-tag", style={"display": "none"}),
 
-        # Main Layout with Left and Right Sections
-        dbc.Row([
-            # Left section
-            html.Br(),
+        html.Div(dbc.Row([
+            dbc.Col(school_settings_panel(
+                quarantine_length_input(),
+                html.Div(engine_testing_accordion(), style=hidden)), lg=4, xl=3),
+            dbc.Col([html.Div(timing_section(), style=hidden), main_results()], lg=8, xl=9),
+        ]), id="main_tab"),
 
-            # The model engine (testing) and simulation time panels are kept in
-            # the layout for their callbacks, but hidden (SHOW_TESTING_PANELS):
-            # the dashboard runs with their defaults.
-            dashboard_input_panel(testing_accordion=html.Div(
-                                      engine_testing_accordion(),
-                                      style=None if SHOW_TESTING_PANELS else {"display": "none"}),
-                                  quarantine_input=quarantine_input(),
-                                  cost_group_extras={"Post-exposure vaccination (PEP)": pep_input}),
+        html.Div(dbc.Row([
+            dbc.Col(details_settings_panel({"Vaccination after exposure": pep_input}), lg=4, xl=3),
+            dbc.Col(details_results(), lg=8, xl=9),
+        ]), id="details_tab", className="d-none"),
 
-            dbc.Col([
-                html.Div(timing_section(),
-                         style=None if SHOW_TESTING_PANELS else {"display": "none"}),
+        html.Div(["Printed on ", html.Span(id="print_date"), ". To open this page with the same settings: ",
+                  html.Span(id="print_url")], className="print-only print-footer"),
+    ])
 
-                html.Br(),
 
-                school_outbreak_projections_header(),
+PAGE = page_content()
+PAGE_RATES = [inp.value for inp in comparison_rate_inputs]
+next(c for c in PAGE.children if getattr(c, "id", None) == "share_config").data = share_config(PAGE)
 
-                scenario_view_section(),
+app.layout = dbc.Container([
+    dcc.Location(id="url", refresh=False),
+    dbc.Row([navbar]),
+    html.Div(id="page", className="page"),
+    bottom_credits(),
+], fluid=True, className="app-container")
+app.validation_layout = html.Div([app.layout, PAGE])
 
-                html.Br(),
 
-                results_header(),
+@callback(Output("page", "children"), Input("url", "search"))
+def create_page(search):
+    """The page, with the settings of a shared link if there are any."""
+    values = parse_link(search, county_options, school_options)
+    rates = [values.get(i, {}).get("value", default) for i, default in zip(RATE_IDS, PAGE_RATES)]
+    values["grid_rates"], values["grid_pending"] = {"data": rates}, {"data": list(rates)}
+    if values.get("state_selector"):
+        values["lookup_accordion"] = {"active_item": "lookup"}
+    return apply_values(PAGE, values)
 
-                html.Br(),
 
-                spaghetti_plot_section(),
+# Interface callbacks that run in the browser (assets/ui_callbacks.js)
+def _ui(name, *args, **kwargs):
+    clientside_callback(ClientsideFunction(namespace="ui", function_name=name), *args, **kwargs)
 
-                # Costs and counterfactual vaccination scenarios, directly below
-                # the curves (a separate row started below the tall input panel)
-                cost_results_section()], className="col-xl-9")
-        ]),
 
-        html.Br(),
-
-        bottom_info_section(),
-
-        bottom_credits()
-    ], fluid=True, style={"min-height": "100vh", "display": "flex", "flex-direction": "column"})
+_ui("show_tab", [Output("main_tab", "className"), Output("details_tab", "className")],
+    Input("tabs", "active_tab"))
+# after graph 1 is drawn with a new comparison rate, run the full grid (manage_comparison_rates)
+_ui("release_grid", Output("grid_release", "data"), Input("g1_add", "style"),
+    State("grid_pending", "data"), State("grid_rates", "data"), prevent_initial_call=True)
+_ui("go_to_details", Output("tabs", "active_tab"), Input("see_calculation", "n_clicks"),
+    Input("see_details", "n_clicks"), prevent_initial_call=True)
+_ui("toggle_settings", [Output("settings_body", "className"), Output("edit_school", "children"),
+                        Output("edit_school", "aria-expanded")],
+    Input("edit_school", "n_clicks"), prevent_initial_call=True)
+_ui("build_link", [Output("share_url", "data"), Output("print_url", "children")],
+    [Input(i, "value") for i in link_ids()] + [State("share_config", "data")])
+_ui("copy_link", Output("copy_status", "children"), Input("copy_link", "n_clicks"),
+    State("share_url", "data"), prevent_initial_call=True)
+_ui("print_summary", Output("print_date", "children"), Input("print_summary", "n_clicks"),
+    prevent_initial_call=True)
 
 print(f"Numba kernels loaded/compiled in {warm_up():.1f} s")
 

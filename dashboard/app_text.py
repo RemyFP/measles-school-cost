@@ -1,0 +1,89 @@
+"""
+Wording and number formats shared by both tabs, so that the same thing always
+has the same name.
+"""
+import math
+
+# Outcome key (cost_model.compute_outbreak_costs) -> label in the menus
+OUTCOMES = {
+    "total_school_days_missed": "school days missed",
+    "cost_total": "estimated economic impact",
+    "cases": "cases",
+    "hospitalizations": "hospitalizations",
+    "outpatient_visits": "doctor visits",
+    "total_caregiver_work_days_lost": "caregiver workdays missed",
+}
+MONEY_OUTCOMES = {"cost_total"}
+
+# Outbreak response (scenario group of model_engines) -> label
+STRATEGIES = {
+    "none": "No intervention",
+    "class": "Classmates quarantined",
+    "grade": "Grade quarantined",
+    "school": "Whole school quarantined",
+    "pep": "Vaccination after exposure",
+}
+DEFAULT_STRATEGY = "none"
+
+
+def capitalize(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def strategy_label(group: str | None, pep_quarantine: str | None = None) -> str:
+    """Name of a response. Vaccination after exposure can be combined with a
+    quarantine (details tab); the name then says so. group None: the
+    compartmental model, which does not simulate responses."""
+    if group is None:
+        return "No intervention"
+    if group == "pep" and pep_quarantine not in (None, "none"):
+        return f"{STRATEGIES['pep']}, {STRATEGIES[pep_quarantine].lower()}"
+    return STRATEGIES[group]
+
+
+def round_rate(x: float) -> float:
+    """Vaccination rate (%) to 0.1, halves up like Math.round in
+    assets/engine_callbacks.js (Python's round would turn 92.25 into 92.2)."""
+    return math.floor(10 * x + 0.5) / 10
+
+
+def range_text(lo, hi) -> str:
+    return f"{lo}" if lo == hi else f"{lo}–{hi}"
+
+
+def rate_text(x: float) -> str:
+    return f"{x:g}%"
+
+
+def _significant(x: float, digits: int = 2) -> float:
+    if x == 0:
+        return 0.0
+    step = 10 ** (math.floor(math.log10(abs(x))) - digits + 1)
+    return round(x / step) * step
+
+
+def rounded_average(x: float, money: bool = False) -> str:
+    """Main-tab table: two significant digits, at most one decimal."""
+    if money:
+        return f"${_significant(x):,.0f}"
+    if 0 < x < 0.05:
+        return "less than 0.1"
+    return f"{x:.1f}" if x < 9.95 else f"{_significant(x):,.0f}"
+
+
+def rounded_bound(x: float, money: bool = False) -> str:
+    """Ends of a range: whole numbers."""
+    if money:
+        return f"${_significant(x):,.0f}"
+    return f"{x:.0f}" if x < 10 else f"{_significant(x):,.0f}"
+
+
+def bar_value(x: float, money: bool = False) -> str:
+    """Value at the end of a bar: a little more precise than the table, so
+    that bars of different lengths show different numbers."""
+    if money:
+        step = 1000 if x >= 10_000 else 100 if x >= 1000 else 1
+        return f"${step * round(x / step):,.0f}"
+    if 0 < x < 0.05:
+        return "less than 0.1"
+    return f"{x:.1f}" if x < 9.95 else f"{x:,.0f}"

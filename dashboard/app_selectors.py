@@ -73,44 +73,47 @@ vaccination_rate_selector = dcc.Input(
 
 state_selector = html.Div(
     [
-        dbc.Label("Select State"),
+        dbc.Label("State"),
         dcc.Dropdown(
             id="state_selector",
             options=states_list,
-            value=SELECTOR_DEFAULTS["state_selector_default"],
+            value=None,
+            placeholder="Choose a state",
             **DROPDOWN_BASE_CONFIG
         ),
-    ], className="mb-4",
+    ], className="mb-2",
     style={**BASE_FONT_STYLE}
 )
 
 county_selector = html.Div(
     [
-        dbc.Label("Select County", html_for="county_selector"),
+        dbc.Label("County", html_for="county_selector"),
         dcc.Dropdown(
             id="county_selector",
             options=SELECTOR_DEFAULTS["county_options_default"],
-            value=SELECTOR_DEFAULTS["county_selector_default"],
+            value=None,
+            placeholder="Choose a county",
             **DROPDOWN_BASE_CONFIG,
             style={**NO_WRAP_FULL_WIDTH},
 
         ),
-    ], className="mb-4 m-0",
+    ], className="mb-2 m-0",
     style={**BASE_FONT_STYLE, 'whiteSpace': 'nowrap', 'overflow': 'visible'}
 )
 
 school_selector = html.Div(
     [
-        dbc.Label("Select School/District", html_for="school_selector",
+        dbc.Label("School or district", html_for="school_selector",
                   style={**BASE_FONT_STYLE}),
         dcc.Dropdown(
             id="school_selector",
             options=SELECTOR_DEFAULTS["school_options_default"],
-            value=SELECTOR_DEFAULTS["school_selector_default"],
+            value=None,
+            placeholder="Choose a school",
             **DROPDOWN_BASE_CONFIG,
-            style={**NO_WRAP_FULL_WIDTH, 'font-size': '14pt'},
+            style=NO_WRAP_FULL_WIDTH,
         ),
-    ], className="mb-4",
+    ], className="mb-2",
     style={**BASE_FONT_STYLE, 'whiteSpace': 'normal', 'width': '100%'}
 )
 
@@ -205,7 +208,7 @@ vaccinated_infectiousness_selector = dcc.Slider(
 ###################
 # Generated from cost_parameters.toml (see cost_model.py): one numeric input
 # per [parameters.<key>] table, with id "cost_<key>".
-from cost_model import COST_PARAM_SPECS, counterfactual_vax_rates
+from cost_model import COST_PARAM_SPECS, MAX_COUNTERFACTUALS, suggested_comparison_rates
 
 COST_INPUT_STYLE = {**BASE_FONT_STYLE, 'textAlign': 'center', 'width': '10ch'}
 # Dropdowns among the cost parameters: same font, alignment and border as the
@@ -228,18 +231,21 @@ cost_param_inputs = {
     for key, spec in COST_PARAM_SPECS.items()
 }
 
-counterfactual_rate_inputs = [
+# Comparison vaccination rates, on the vertical axis of the first graph of the
+# main tab. Fixed number of inputs; unused ones are empty and hidden.
+_first_rates = suggested_comparison_rates(SELECTOR_DEFAULTS["vax_rate"])
+comparison_rate_inputs = [
     dcc.Input(
         id=f"counterfactual_vax_rate_{k}",
         type='number',
-        value=rate,
+        value=_first_rates[k - 1] if k <= len(_first_rates) else None,
         min=0,
         max=100,
-        step=0.1,
-        debounce=True,
-        style={**COST_INPUT_STYLE, 'width': '7ch'},
+        step="any",
+        debounce=0.6,     # seconds without typing before the graph updates
+        className="rate-input",
     )
-    for k, rate in enumerate(counterfactual_vax_rates(SELECTOR_DEFAULTS["vax_rate"]), start=1)
+    for k in range(1, MAX_COUNTERFACTUALS + 1)
 ]
 
 

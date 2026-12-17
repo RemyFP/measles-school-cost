@@ -2,9 +2,9 @@
 services:
     measles-dashboard:
         build:
-            context: ../
-            dockerfile: docker/Dockerfile
+            # repository root: the image needs dashboard/ and abm/
+            context: ../../
+            dockerfile: dashboard/docker/Dockerfile
         image: measles-dashboard:1.0
-        command: python3 app.py
         ports:
           - "8050:8050"

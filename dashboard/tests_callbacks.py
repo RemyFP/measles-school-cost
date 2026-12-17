@@ -1,6 +1,7 @@
 from app import create_params_from_selectors, check_inputs_validity, \
     update_county_selector, update_school_selector, get_school_vax_rate, \
     update_cost_results, COST_INPUT_IDS, SELECTOR_DEFAULTS
+import dash
 import pytest
 
 from contextvars import copy_context
@@ -31,7 +32,7 @@ too_many_I0 = {
     "population": [100],
 }
 
-warning_str = "Invalid inputs: The number of initially infected students " \
+warning_str = "Invalid inputs: The number of students infected at the start " \
               "cannot exceed the number of unvaccinated students. Please adjust."
 
 INPUTS_FAIL = (False, warning_str)
@@ -98,19 +99,19 @@ def _sim_results(engine):
 def test_cost_results_columns(engine, n_default_cols):
     res = _sim_results(engine)
     costs = [None] * len(COST_INPUT_IDS)
-    out = _run_callback(update_cost_results, res, None, None, "cases", *costs, None)
+    out = _run_callback(update_cost_results, res, None, None, "cases", "class", *costs, None)
     table, notes, bar, cost_box, outcome_box, shown_opts, shown, added_opts, added = out
-    # base + 2 counterfactual rates + (ABM) 3 other groups at the current rate
+    # school now + 2 comparison rates + (ABM) 3 other groups at the current rate
     assert len(shown) == len(shown_opts) == n_default_cols
     assert len(added_opts) == len(res["scenarios"]) - 1 - n_default_cols
     assert len(table.children.children[0].children.children) == 1 + 1 + n_default_cols
     # hide one column and add another: kept when new results arrive
     hidden, extra = shown[0], (added_opts[0]["value"] if added_opts else None)
     prev = shown_opts
-    out2 = _run_callback(update_cost_results, res, shown[1:], [extra] if extra else [], "cases",
+    out2 = _run_callback(update_cost_results, res, shown[1:], [extra] if extra else [], "cases", "class",
                          *costs, prev)
     assert out2[6] == shown[1:]
-    out3 = _run_callback(update_cost_results, res, shown[1:], [extra] if extra else [], "cases",
+    out3 = _run_callback(update_cost_results, res, shown[1:], [extra] if extra else [], "cases", "class",
                          *costs, prev)
     assert hidden not in out3[6]
     # every scenario is in the figures
@@ -132,7 +133,7 @@ def test_school_structure_validity(structure, valid):
 
 
 @pytest.mark.parametrize("school, school_type", [
-    (None, "average"), ("", "average"),
+    (None, dash.no_update), ("", dash.no_update),
     ("Some School (Kindergarten)", "elementary"),
     ("Some School (7th Grade)", "middle"),
     ("St. Mary (North) (12th Grade)", "high"),
@@ -141,7 +142,7 @@ def test_school_structure_validity(structure, valid):
 ])
 def test_school_type_follows_selected_school(school, school_type):
     from app import set_school_type
-    assert set_school_type(school) == school_type
+    assert set_school_type(school) is school_type or set_school_type(school) == school_type
 
 
 def test_caregiver_shares_follow_school_type():

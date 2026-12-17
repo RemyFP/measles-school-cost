@@ -2,9 +2,11 @@ dash==2.18.2
 dash_bootstrap_components==1.7.1
 gunicorn>=23.0.0
 ipykernel==7.1.0
-matplotlib==3.8.4
+matplotlib==3.9.4
 numpy==2.2.3
 pandas==2.2.3
 plotly==5.22.0
 seaborn==0.13.2
 randomgen>=2.1.1
+# Simulation kernels (abm/measles_abm.py, abm/seir_numba.py); 0.61.2 supports numpy 2.2 and Python 3.13
+numba==0.61.2

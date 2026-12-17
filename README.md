@@ -1,11 +1,17 @@
 # Measles school outbreak simulator: costs and agent-based model
 
 Test version of the [epiENGAGE measles outbreak simulator](https://epiengage-measles.tacc.utexas.edu/)
-with:
+with two tabs:
 
-- outbreak costs (isolation, quarantine, medical care) for the current and higher vaccination rates;
-- an agent-based model (classes / grades / school, measles natural history, isolation and quarantine);
-- a panel to switch between simulation engines (compartmental vs agent-based, Python vs JavaScript).
+- **Your school**: chance and size of an outbreak, average hospitalizations, missed days and economic
+  impact, comparisons of vaccination rates and outbreak responses, and outbreak curves. "Copy link"
+  saves the settings in a link, and "Print summary" prints one page.
+- **Details & assumptions**: any simulated scenario, costs by type, full comparison table, cost
+  settings, model description and data sources.
+
+It uses an agent-based model (classes / grades / school, measles natural history, isolation and
+quarantine). A hidden panel (`SHOW_TESTING_PANELS` in `dashboard/app.py`) switches between simulation
+engines (compartmental vs agent-based, Python vs JavaScript).
 
 ## Create the environment
 
@@ -33,14 +39,17 @@ the simulation code; the compiled code is cached for later launches.
 
 ```bash
 cd dashboard
-uv run pytest tests_cost_model.py tests_model_engines.py
+uv run pytest tests_cost_model.py tests_model_engines.py tests_callbacks.py tests_main_tab.py
 ```
 
 ## Where things are
 
 | Path | Contents |
 | --- | --- |
-| `dashboard/app.py` | Dash app (main file) |
+| `dashboard/app.py` | Dash app (main file): page, school lookup, details tab callbacks |
+| `dashboard/app_main_tab.py` | Main tab: summary table, graphs and their menus |
+| `dashboard/app_share.py` | Shareable link |
+| `dashboard/app_text.py` | Names of outcomes and responses, number formats |
 | `dashboard/cost_parameters.toml` | Default cost parameters, with sources |
 | `dashboard/cost_model.py` | Cost calculations |
 | `dashboard/model_engines.py`, `dashboard/app_engines.py` | Simulation engines and the engine panel |

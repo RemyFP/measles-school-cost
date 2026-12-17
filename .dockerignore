@@ -1,0 +1,11 @@
+.git
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.DS_Store
+dashboard/new_data
+dashboard/state_data_formatting
+paper_refs
+vax_data_raw
+*.pdf
+!dashboard/assets/*.pdf

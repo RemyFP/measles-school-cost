@@ -43,6 +43,7 @@ COST_CONFIG = load_cost_config()
 COST_PARAM_SPECS: dict = COST_CONFIG["parameters"]
 COST_DEFAULTS: dict = {k: spec["value"] for k, spec in COST_PARAM_SPECS.items()}
 N_COUNTERFACTUALS: int = COST_CONFIG["counterfactual"]["n_scenarios"]
+MAX_COUNTERFACTUALS: int = COST_CONFIG["counterfactual"]["max_scenarios"]
 INCLUDE_INITIAL_CASES: bool = COST_CONFIG["general"]["include_initial_cases"]
 SCHOOL_DAYS_PER_WEEK: float = COST_CONFIG["general"]["school_days_per_week"]
 CURRENCY: str = COST_CONFIG["general"]["currency"]
@@ -53,15 +54,15 @@ ADULT_CASE_RATIO: tuple[float, float] = (COST_CONFIG["adult_cases"]["ratio_low"]
 # by category. Each category has a subtotal "cost_<category>".
 COST_CATEGORIES = {
     "schools": ("Cost to schools", {
-        "cost_school_isolation": "Lost school days (isolation)",
-        "cost_school_quarantine": "Lost school days (quarantine)",
+        "cost_school_isolation": "Missed school days (sick students)",
+        "cost_school_quarantine": "Missed school days (quarantine)",
     }),
     "other": ("Community costs", {
-        "cost_caregiver_isolation": "Caregiver lost productivity (isolation)",
-        "cost_caregiver_quarantine": "Caregiver lost productivity (quarantine)",
-        "cost_outpatient": "Outpatient visits",
+        "cost_caregiver_isolation": "Caregivers' missed work (sick students)",
+        "cost_caregiver_quarantine": "Caregivers' missed work (quarantine)",
+        "cost_outpatient": "Doctor visits",
         "cost_hospital": "Hospitalizations",
-        "cost_pep": "Post-exposure vaccination (PEP)",
+        "cost_pep": "Vaccination after exposure",
         "cost_public_health": "Public health response",
     }),
 }
@@ -155,6 +156,15 @@ def counterfactual_vax_rates(baseline_pct: float, n: int = N_COUNTERFACTUALS) ->
     baseline_pct = float(np.clip(baseline_pct, 0.0, 100.0))
     return [round(baseline_pct + k / (n + 1) * (100.0 - baseline_pct), 1)
             for k in range(1, n + 1)]
+
+
+def suggested_comparison_rates(current_pct: float) -> list[float]:
+    """Comparison rates shown at first: counterfactual_vax_rates, or lower
+    rates when the current one is so close to 100% that these would repeat."""
+    rates = counterfactual_vax_rates(current_pct)
+    if len({round(float(current_pct), 1), *rates}) == len(rates) + 1:
+        return rates
+    return [95.0, 90.0]
 
 
 def compute_outbreak_costs(new_unvax_cases, new_vax_cases, initial_infected: int,

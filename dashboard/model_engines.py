@@ -17,13 +17,13 @@ rates, ABM settings) and returns the same structure, so the rest of the app
      "timing": {"total_ms", "curves_ms", "scenario_ms": [...], "threads", "where"}}
 
 The scenarios are the grid  scenario groups x vaccination rates  (rate_index 0
-= current rate, then the counterfactual rates). The first scenario is the
-"base": the selected quarantine at the current rate.
+= current rate, then the comparison rates).
 - ABM: groups "none", "class", "grade", "school" (quarantine approaches) and
-  "pep" (post-exposure vaccination of contacts, with the selected quarantine).
-- Compartmental: a single group "none" with quarantine None (not modelled).
+  "pep" (post-exposure vaccination of contacts, combined with the quarantine
+  of the ABM settings).
+- Compartmental: a single group None (responses are not modelled).
 
-Scenarios are cached individually: changing one counterfactual vaccination
+Scenarios are cached individually: changing one comparison vaccination
 rate only simulates that scenario (the others are identical, because each
 scenario uses the same seed whatever the other rates are).
 
@@ -105,8 +105,6 @@ ABM_PERIODS = {
                         "isolation_effectiveness": 1.0},
 }
 ABM_QUARANTINE = {"none": None, "class": 0, "grade": 1, "school": 2}
-QUARANTINE_LABELS = {"none": "No quarantine", "class": "Classmates quarantined",
-                     "grade": "Grade quarantined", "school": "Whole school quarantined"}
 SCENARIO_GROUPS_ABM = ["none", "class", "grade", "school", "pep"]
 PEP_SETTING_KEYS = ("pep_scope", "pep_uptake", "pep_effectiveness", "pep_skip_quarantine")
 ABM_SETTINGS_DEFAULT = {"structure": "school", "periods": "natural_history",
@@ -116,19 +114,10 @@ ABM_SETTINGS_DEFAULT = {"structure": "school", "periods": "natural_history",
                         "pep_skip_quarantine": True}
 
 
-def group_label(group: str | None, base_quarantine: str | None = None, short=False) -> str:
-    """Display name of a scenario group. The PEP group uses the selected
-    (base) quarantine approach."""
-    if group is None:
-        return "No quarantine (not modelled)"
-    if group == "pep":
-        q = base_quarantine or "none"
-        if q == "none":
-            return "PEP, no quarantine" if short else "Post-exposure vaccination (PEP), no quarantine"
-        return f"PEP + {QUARANTINE_LABELS[q].lower()}"
-    return QUARANTINE_LABELS[group]
-
-SCENARIO_CACHE_SIZE = 64
+SCENARIO_CACHE_SIZE = 128
+# Parameters that do not change the simulation of a scenario: the scenario has
+# its own vaccination rate, and the threshold is applied to the results.
+NOT_IN_CACHE_KEY = ("vax_prop", "threshold_values")
 
 
 def _typed(params_dict: Mapping) -> dict:
@@ -304,23 +293,68 @@ def _cached_scenario(key_parts: list, compute):
 
 
 def scenario_runs(model: str, vax_rates_pct: list[float], settings: dict | None) -> list[dict]:
-    """The scenario grid, base scenario first (mirrored in
-    assets/engine_callbacks.js). Each run: rate, rate_index, group and the
-    ABM settings to simulate with (None for compartmental engines). PEP
-    settings are only kept for the PEP group, so that changing them does not
-    invalidate the cached quarantine scenarios."""
+    """The scenario grid, starting with the settings' quarantine at the
+    current rate (mirrored in assets/engine_callbacks.js). Each run: rate,
+    rate_index, group and the ABM settings to simulate with (None for
+    compartmental engines). The app finds scenarios by group and rate, not by
+    position."""
     if model != "abm":
         return [{"rate": r, "rate_index": k, "group": None, "settings": None}
                 for k, r in enumerate(vax_rates_pct)]
     sel = settings["quarantine"]
-    plain = {k: v for k, v in settings.items() if k not in PEP_SETTING_KEYS}
     runs = []
     for group in SCENARIO_GROUPS_ABM:
-        st = {**settings, "pep": True} if group == "pep" else {**plain, "quarantine": group}
+        st = group_settings(settings, group)
         for k, r in enumerate(vax_rates_pct):
             runs.append({"rate": r, "rate_index": k, "group": group, "settings": st})
     base = next(i for i, x in enumerate(runs) if x["group"] == sel and x["rate_index"] == 0)
     return [runs[base]] + runs[:base] + runs[base + 1:]
+
+
+def group_settings(settings: dict | None, group: str | None) -> dict | None:
+    """ABM settings of one scenario group (None for compartmental engines).
+    PEP settings are only kept for the PEP group, so that changing them does
+    not invalidate the cached quarantine scenarios."""
+    if group is None or settings is None:
+        return None
+    if group == "pep":
+        return {**settings, "pep": True}
+    return {**{k: v for k, v in settings.items() if k not in PEP_SETTING_KEYS}, "quarantine": group}
+
+
+def _simulate(engine: str, params_dict: Mapping, rate: float, st: dict | None, n_reps: int,
+              n_curves: int, seed: int, rerun: int = 0, use_cache: bool = True):
+    """(result of _run_scenario, whether it came from the cache)."""
+    compute = lambda: _run_scenario(engine, params_dict, rate, st, n_reps, n_curves, seed)  # noqa: E731
+    if not use_cache:
+        return compute(), False
+    key_params = {k: v for k, v in params_dict.items() if k not in NOT_IN_CACHE_KEY}
+    return _cached_scenario([engine, key_params, st, float(rate), n_reps, n_curves, seed, rerun],
+                            compute)
+
+
+def _scenario_dict(r: dict, group: str | None, rate_index: int | None, st: dict | None) -> dict:
+    return {**r["scenario"], "rate_index": rate_index, "group": group,
+            "quarantine": st["quarantine"] if st else None, "pep": group == "pep",
+            "curves": r["curves"], "curves_are_ma7": r["curves_are_ma7"],
+            "curve_new_total": r["curve_new_total"]}
+
+
+def simulate_request_scenario(req: dict, group: str | None, rate: float) -> dict:
+    """One scenario of a sim_request (app_engines), at any vaccination rate:
+    used by the main-tab graphs that have their own rate and response. From
+    the cache when the main grid (or an earlier call) already simulated it.
+    Browser engines use the server engine of the same model."""
+    engine = req["engine"]
+    model = ENGINES[engine][1]
+    if engine not in SERVER_ENGINES:
+        engine = "abm_numba_par" if model == "abm" else "seir_numba"
+    if model != "abm":
+        group = None
+    st = group_settings({**ABM_SETTINGS_DEFAULT, **req["abm_settings"]}, group)
+    r, _ = _simulate(engine, req["params"], rate, st, req["n_reps"], req["n_curves"], req["seed"],
+                     req.get("rerun", 0))
+    return _scenario_dict(r, group, None, st)
 
 
 def run_server_engine(engine: str, params_dict: Mapping, vax_rates_pct: list[float],
@@ -333,22 +367,12 @@ def run_server_engine(engine: str, params_dict: Mapping, vax_rates_pct: list[flo
     runs = scenario_runs(model, vax_rates_pct, settings)
     results, reused = [], []
     for run in runs:
-        rate, st = run["rate"], run["settings"]
-        # curves for every scenario: the top graph can show any of them
-        compute = lambda rate=rate, st=st: _run_scenario(  # noqa: E731
-            engine, params_dict, rate, st, n_reps, n_curves, seed)
-        if use_cache:
-            r, hit = _cached_scenario(
-                [engine, dict(params_dict), st, float(rate), n_reps, n_curves, seed, rerun], compute)
-        else:
-            r, hit = compute(), False
+        # curves for every scenario: the graphs can show any of them
+        r, hit = _simulate(engine, params_dict, run["rate"], run["settings"], n_reps, n_curves,
+                           seed, rerun, use_cache)
         results.append(r)
         reused.append(hit)
-    scenarios = [{**r["scenario"], "rate_index": run["rate_index"], "group": run["group"],
-                  "quarantine": run["settings"]["quarantine"] if run["settings"] else None,
-                  "pep": run["group"] == "pep",
-                  "curves": r["curves"], "curves_are_ma7": r["curves_are_ma7"],
-                  "curve_new_total": r["curve_new_total"]}
+    scenarios = [_scenario_dict(r, run["group"], run["rate_index"], run["settings"])
                  for r, run in zip(results, runs)]
 
     return {

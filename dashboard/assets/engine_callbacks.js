@@ -6,7 +6,7 @@
 //   run_browser   : runs the JavaScript engines (assets/measles_models.js) and
 //                   returns the same structure as model_engines.run_server_engine.
 //                   Scenarios are cached individually (as on the server), so
-//                   changing one counterfactual rate only simulates that one.
+//                   changing one comparison rate only simulates that one.
 //   end_to_end    : stops the clock once the outbreak figure has been redrawn.
 const SCENARIO_CACHE = new Map();   // key -> scenario result (most recent last)
 const SCENARIO_CACHE_SIZE = 64;
@@ -16,22 +16,27 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
   engines: {
     // args: rerun clicks, params, valid, engine, structure, periods, isolation,
     //       quarantine, quarantine length, PEP scope, PEP uptake (%), PEP effectiveness (%),
-    //       PEP skip quarantine, nReps, counterfactual rates..., config (State, last)
+    //       PEP skip quarantine, nReps, comparison rates (list), config (State, last).
+    // Comparison rates that are empty, out of range or repeated are skipped.
     build_request: function (...args) {
       const config = args.pop();
       const [rerun, params, valid, engine, structure, periods, isolation, quarantine,
-             qDays, pepScope, pepUptake, pepEff, pepSkip, nReps, ...cfRates] = args;
+             qDays, pepScope, pepUptake, pepEff, pepSkip, nReps, gridRates] = args;
+      const cfRates = gridRates || [];
       const num = (x, dflt, lo, hi) =>
         (x === null || x === undefined || x === "" || isNaN(x) || x < lo || x > hi ? dflt : Number(x));
       const d = config.abm_settings_default;
       window.__measlesT0 = performance.now();
       const base = 100 * params.vax_prop[0];
       const rates = [Math.round(10 * base) / 10];
-      cfRates.forEach((r, i) => {
-        const dflt = Math.round(10 * (base + (i + 1) / (cfRates.length + 1) * (100 - base))) / 10;
-        rates.push(r === null || r === undefined || r < 0 || r > 100 ? dflt : Number(r));
+      cfRates.forEach((r) => {
+        if (r === null || r === undefined || r === "" || isNaN(r) || r < 0 || r > 100) return;
+        const rate = Math.round(10 * Number(r)) / 10;
+        if (!rates.includes(rate)) rates.push(rate);
       });
-      return {
+      window.__measlesRequestId = (window.__measlesRequestId || 0) + 1;
+      const req = {
+        request_id: window.__measlesRequestId,
         engine: engine, valid: valid, params: params, vax_rates_pct: rates,
         abm_settings: { structure: structure, periods: periods,
                         isolation: (isolation || []).includes("on"), quarantine: quarantine,
@@ -43,6 +48,16 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         n_reps: Number(nReps), n_curves: config.n_curves, seed: config.seed,
         is_browser: config.browser_engines.includes(engine), rerun: rerun || 0,
       };
+      // Requests that only differ by their comparison rates share a "base": the
+      // main tab is not dimmed while they run (ui.updating), since only the
+      // comparison rows of graph 1 change, and those are simulated first.
+      const prev = window.__measlesLastRequest;
+      const same = (r) => JSON.stringify(Object.assign({}, r, { request_id: 0, vax_rates_pct: r.vax_rates_pct[0] }));
+      window.__measlesBase = window.__measlesBase || {};
+      window.__measlesBase[req.request_id] =
+        prev && same(prev) === same(req) ? window.__measlesBase[prev.request_id] : req.request_id;
+      window.__measlesLastRequest = req;
+      return req;
     },
 
     run_browser: async function (req, config) {
@@ -150,7 +165,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           pep: runs[i].pep }));
       }
       return {
-        engine: req.engine, valid: true, I0: p.I0[0], threshold: p.threshold_values[0],
+        engine: req.engine, valid: true, request_id: req.request_id, I0: p.I0[0], threshold: p.threshold_values[0],
         population: p.population[0], quarantine_scope: req.abm_settings.quarantine,
         scenarios: scenarios,
         timing: {

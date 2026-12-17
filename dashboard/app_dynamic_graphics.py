@@ -1,123 +1,32 @@
-# These functions/components CHANGE based on callbacks
-#   -- contains results from simulations based on user inputs
+# Layout of the settings panels and of the details tab
+#   (the results of the main tab are in app_main_tab.py)
 
-from dash import Dash, html, dcc, callback, Output, Input, State
+from dash import html, dcc
 import dash_bootstrap_components as dbc
-from cost_model import N_COUNTERFACTUALS
 
 from app_static_graphics import \
     vaccination_rate_label, school_size_label, I0_label, R0_label, \
     latent_period_label, infectious_period_label, threshold_selector_label, \
-    vaccine_efficacy_selector_label, vaccinated_infectiousness_selector_label
-from app_styles import BASE_FONT_FAMILY_STR, RESULTS_HEADER_STYLE, SELECTOR_LABEL_STYLE, \
+    vaccine_efficacy_selector_label, vaccinated_infectiousness_selector_label, methods_section
+from app_styles import BASE_FONT_FAMILY_STR, SELECTOR_LABEL_STYLE, \
     SELECTOR_NOTE_STYLE
-from app_computation_functions import EMPTY_SPAGHETTI_PLOT_INFECTED_MA
 from app_selectors import school_size_selector, \
     I0_selector, vaccination_rate_selector, state_selector, \
     county_selector, school_selector, R0_selector, latent_period_selector, \
     infectious_period_selector, threshold_selector, \
     vaccine_efficacy_selector, vaccinated_infectiousness_selector, \
-    cost_param_inputs, counterfactual_rate_inputs, COST_INPUT_STYLE, \
-    COST_DROPDOWN_STYLE, COST_DROPDOWN_CLASS, \
+    cost_param_inputs, COST_INPUT_STYLE, \
     n_grades_selector, class_size_selector, mixing_weight_selectors
-from app_computation_functions import EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG
+from app_computation_functions import EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG, \
+    EMPTY_SPAGHETTI_PLOT_INFECTED_MA
+from app_main_tab import CURVES_CAPTION, capitalized_outcomes, rate_input, select, differs_tag, \
+    strategy_options
+from app_text import STRATEGIES, DEFAULT_STRATEGY
 from cost_model import COST_PARAM_SPECS, SCHOOL_TYPES, DEFAULT_SCHOOL_TYPE, CAREGIVER_RULES
 
 
-def results_header():
-    return dbc.Row(
-        [
-            # Chance of an Outbreak
-            dbc.Col(
-                dbc.Card(
-                    dbc.CardBody(
-                        [
-                            html.Div(
-                                [
-                                    dcc.Markdown(id='outbreak_title',
-                                                 children='Chance of exceeding 10 new infections',
-                                                 style={**RESULTS_HEADER_STYLE, 'fontWeight': '500'}
-                                                 ),
-                                    dcc.Markdown(id='blank_space_for_alignment_with_next_col',
-                                                 children="*if exceeds 10 new infections*",
-                                                 style={'font-size': '14pt', "visibility": "hidden", "margin": "none"}),
-                                    dcc.Markdown(id='prob_threshold_plus_new_str',
-                                                 style={**RESULTS_HEADER_STYLE, 'color': '#bf5700',
-                                                        "font-size": "22pt", "font-weight": "800", 'margin-top': '0.5em'}
-                                                 ),
-                                ],
-                                style={
-                                    'textAlign': 'center',
-                                    'fontFamily': BASE_FONT_FAMILY_STR,
-                                    'fontSize': '18pt',
-                                    'border': 'none'
-                                }
-                            )
-                        ]
-                    ),
-                    style={'border': 'none'}
-                ),
-            ),
-
-            # Expected Outbreak Size
-            dbc.Col(
-                dbc.Card(
-                    dbc.CardBody(
-                        [
-                            html.Div(
-                                [
-                                    dcc.Markdown(id='cases',
-                                                 children='Likely outbreak size',
-                                                 style={'color': '#black', 'fontWeight': '500',
-                                                        'font-size': '20pt', 'margin': 'none'}
-                                                 ),
-                                    dcc.Markdown(id='cases_condition',
-                                                 children="*if exceeds 10 new infections*",
-                                                 style={'font-size': '14pt', "margin": "none"}),
-                                    dcc.Markdown(id='cases_expected_over_threshold_str',
-                                                 style={'color': '#bf5700', 'fontWeight': '800',
-                                                        'font-size': '22pt', 'margin-top': '0.5em'}
-                                                 ),
-                                    dcc.Markdown(id='cases_expected_over_threshold_vaccinated_str',
-                                                 style={'color': '#bf5700', 'fontWeight': '800',
-                                                        'font-size': '22pt', 'margin-top': '0.5em'}
-                                                 ),
-                                ],
-                                style={
-                                    'textAlign': 'center',
-                                    'fontFamily': BASE_FONT_FAMILY_STR,
-                                    'fontSize': '18pt',
-                                    'border': 'none'
-                                }
-                            )
-                        ]
-                    ),
-                    style={'border': 'none'}
-                ),
-                style={'borderLeft': '3px solid #bf5700'}
-            ),
-        ],
-    )
-
-
-def spaghetti_plot_section():
-    return dbc.Row([
-        dbc.Col(
-            dbc.Card(
-                dbc.CardBody([
-                    html.H3("This graph shows 20 plausible school outbreak curves.",
-                            style={"text-align": "center", "margin-top": "1em", "margin-bottom": "1em",
-                                   "margin-left": "1.8em",
-                                   "font-family": BASE_FONT_FAMILY_STR,
-                                   "font-size": "14pt", "font-weight": "400", "font-style": "italic"}),
-                    dcc.Graph(id="spaghetti_plot", figure=EMPTY_SPAGHETTI_PLOT_INFECTED_MA),
-                ]),
-                style={'border': 'none', 'padding': '0'},
-            ),
-        ),
-    ], style={"border-top": "2px solid black", "border-left": "1em", "padding": "none",
-              "width": "100%", "margin-top": "1em"})
-
+# Main tab: school settings
+###########################
 
 def school_structure_inputs() -> html.Div:
     """Number of grades, class size and mixing weights of the agent-based
@@ -138,404 +47,230 @@ def school_structure_inputs() -> html.Div:
         html.H3("Each grade is split into classes of about this size.",
                 style={**SELECTOR_NOTE_STYLE}),
         class_size_selector,
-        html.H4("Mixing weights (%)", style={**SELECTOR_LABEL_STYLE, "margin-top": "0.8em"}),
-        html.H3("Share of each student's infection risk coming from infectious students "
-                "in their class, their grade and the whole school (spread evenly within "
-                "each group). Whole numbers that must sum to 100%.",
+        html.H4("Where students catch measles (mixing weights, %)", style={**SELECTOR_LABEL_STYLE, "margin-top": "0.8em"}),
+        html.H3("Share of each student's risk that comes from their class, their grade and "
+                "the whole school. Whole numbers that must sum to 100%.",
                 style={**SELECTOR_NOTE_STYLE, "line-height": "1.2"}),
         weights,
         html.Div(id="mixing_weights_sum", style={"font-family": BASE_FONT_FAMILY_STR,
                                                  "font-size": "12pt", "margin-top": "0.3em"}),
-        html.H3("The transmission rate is scaled so that the default weights reproduce "
-                "the R0 above; other weights change how clustered spread is and can change "
-                "the effective R0.",
+        html.H3("The default shares reproduce the R0 above. Other shares change how "
+                "clustered the spread is, and can change the effective R0.",
                 style={**SELECTOR_NOTE_STYLE, "line-height": "1.2", "margin-top": "0.4em"}),
     ], className="d-flex flex-column align-items-center")
 
 
-# Define the accordion separately
-epi_params_accordion = html.Div(
-    dbc.Accordion(
-        [
-            dbc.AccordionItem(
-                dbc.Col(
-                    [
-                        html.Br(),
-                        dbc.Col(html.Div(R0_label), className="mb-2"),
-                        dbc.Col(html.Div(R0_selector), className="mb-2"),
-                        dbc.Col(html.Div(latent_period_label), className="mb-2"),
-                        dbc.Col(html.Div(latent_period_selector), className="mb-2"),
-                        dbc.Col(html.Div(infectious_period_label), className="mb-2"),
-                        dbc.Col(html.Div(infectious_period_selector), className="mb-2"),
-                        dbc.Col(html.Div(threshold_selector_label), className="mb-2"),
-                        dbc.Col(html.Div(threshold_selector), className="mb-2"),
-                        dbc.Col(html.Div(vaccine_efficacy_selector_label), className="mb-2"),
-                        dbc.Col(html.Div(vaccine_efficacy_selector), className="mb-2"),
-                        dbc.Col(html.Div(vaccinated_infectiousness_selector_label), className="mb-2"),
-                        dbc.Col(html.Div(vaccinated_infectiousness_selector), className="mb-2"),
-                        dbc.Col(school_structure_inputs(), className="mb-2"),
-                    ]
-                ),
-                title="Change Parameters ▾",
-                style={"textAlign": "center"}  # Add this line to center the text
-            ),
-        ],
-        flush=True,
-        always_open=False,  # Ensures sections can be toggled independently
-        active_item=[],  # Empty list means all sections are closed by default
-    )
-)
 
-def school_type_input(label_style: dict, input_style: dict) -> list:
-    """School type dropdown, shown under the Caregivers heading: sets the
-    caregiver shares below (age rules of Pike et al.)."""
-    r = CAREGIVER_RULES
-    return [
-        html.H3(f"A caregiver stays home with each sick student aged "
-                f"{r['isolation_max_age']} or younger, and one caregiver per "
-                f"{r['quarantine_children_per_caregiver']} quarantined students aged "
-                f"{r['quarantine_max_age']} or younger (siblings share a caregiver). "
-                "The school type sets the shares below; it follows the grade of the "
-                "selected school (K-12 average otherwise).",
-                style={**SELECTOR_NOTE_STYLE, "line-height": "1.2", "margin-top": "0.4em"}),
-        html.Div("School type", style=label_style),
-        html.Div(dcc.Dropdown(id="cost_school_type", value=DEFAULT_SCHOOL_TYPE, clearable=False,
-                              searchable=False,
-                              options=[{"label": spec["label"], "value": key}
-                                       for key, spec in SCHOOL_TYPES.items()],
-                              className=COST_DROPDOWN_CLASS, style=COST_DROPDOWN_STYLE),
-                 className="d-flex justify-content-center"),
-    ]
+def epidemic_settings(quarantine_length) -> html.Div:
+    """Closed menu with the epidemic settings."""
+    pairs = [(R0_label, R0_selector), (latent_period_label, latent_period_selector),
+             (infectious_period_label, infectious_period_selector),
+             (threshold_selector_label, threshold_selector),
+             (vaccine_efficacy_selector_label, vaccine_efficacy_selector),
+             (vaccinated_infectiousness_selector_label, vaccinated_infectiousness_selector)]
+    children = [html.P("The default values come from published estimates. Large changes can make the "
+                       "results inaccurate.", className="caption mt-2")]
+    for label, selector in pairs:
+        children += [html.Div(label, className="mb-2"), html.Div(selector, className="mb-2")]
+    children += [quarantine_length, school_structure_inputs()]
+    return html.Div(dbc.Accordion(
+        [dbc.AccordionItem(html.Div(children), title="Epidemic settings ▾",
+                           style={"textAlign": "center"})],
+        flush=True, always_open=False, active_item=[]))
 
 
-def cost_params_accordion(group_extras=None) -> html.Div:
-    """Dropdown with all cost parameters (generated from cost_parameters.toml).
+def _field(label, control, note=None):
+    return html.Div([label, control, html.Div(note, className="caption") if note else None],
+                    className="field")
+
+
+def school_settings_panel(quarantine_length, testing_accordion=None) -> html.Div:
+    """Left panel of the main tab. On phones it is closed behind the "Edit
+    school" button (assets/styles.css)."""
+    return html.Div(html.Div([
+        testing_accordion,
+        html.H2("School settings"),
+        html.Div(id="warning_str", className="field-message", role="alert"),
+        dbc.Accordion([dbc.AccordionItem(
+            html.Div([html.P("Choose a school to fill in its reported vaccination rate and school type.",
+                             className="caption"),
+                      state_selector, county_selector, school_selector,
+                      html.Div(id="lookup_note", className="caption")], className="field"),
+            title="School/District Lookup ▾", item_id="lookup")],
+            id="lookup_accordion", flush=True, always_open=False, active_item=None,
+            className="lookup-accordion"),
+        _field(vaccination_rate_label, vaccination_rate_selector,
+               "Percent of students vaccinated with MMR. Filled in when you choose a school, or enter it."),
+        _field(html.H4("School type", style=SELECTOR_LABEL_STYLE),
+               dcc.Dropdown(id="cost_school_type", value=DEFAULT_SCHOOL_TYPE, clearable=False,
+                            searchable=False,
+                            options=[{"label": spec["label"], "value": key}
+                                     for key, spec in SCHOOL_TYPES.items()]),
+               "Used to estimate how many caregivers stay home."),
+        _field(school_size_label, school_size_selector),
+        _field(I0_label, I0_selector),
+        _field(html.H4("Outbreak response", style=SELECTOR_LABEL_STYLE),
+               dcc.Dropdown(id="strategy_selector", value=DEFAULT_STRATEGY, clearable=False,
+                            searchable=False,
+                            options=[{"label": v, "value": k} for k, v in STRATEGIES.items()],
+                            optionHeight=40),
+               "Quarantine applies to unvaccinated students. Sick students always stay home."),
+        html.Div(epidemic_settings(quarantine_length), className="settings-section"),
+    ], id="settings_body", className="settings-body"), className="settings-panel no-print")
+
+
+# Details tab
+#############
+
+PUBLIC_HEALTH_NOTE = ("Public health response costs, such as contact tracing, are not included. One study "
+                      "estimated about $11,000 per case, excluding vaccination activities. You can add a "
+                      "cost per case in the cost settings.")
+
+
+def cost_settings(group_extras=None) -> html.Div:
+    """All cost parameters (generated from cost_parameters.toml).
     group_extras: optional {group name: function(label_style, input_style) ->
     list of components} placed right below that group's heading."""
-    group_extras = {"Caregivers": school_type_input, **(group_extras or {})}
-    label_style = {"font-family": BASE_FONT_FAMILY_STR, "font-size": "13pt",
-                   "margin-bottom": "0.2em", "margin-top": "0.6em"}
-    group_style = {"font-family": BASE_FONT_FAMILY_STR, "font-size": "15pt",
-                   "font-weight": "600", "margin-top": "1.2em"}
+    r = CAREGIVER_RULES
 
-    children = [
-        html.Br(),
-        html.H3("Some default values are still placeholders pending literature review.",
-                style={**SELECTOR_NOTE_STYLE}),
-        html.H3("The value of a lost school day follows the state selected in the "
-                "School/District Lookup (US average otherwise).",
-                style={**SELECTOR_NOTE_STYLE}),
-    ]
+    def caregivers_note(label_style, input_style):
+        return [html.P(f"A caregiver stays home with each sick student aged {r['isolation_max_age']} or "
+                       f"younger, and one caregiver per {r['quarantine_children_per_caregiver']} "
+                       f"quarantined students aged {r['quarantine_max_age']} or younger (siblings share a "
+                       "caregiver). The school type on the main tab sets the two values below.",
+                       className="caption")]
+
+    extras = {"Caregivers": caregivers_note,
+              "Public health response (optional)": lambda *_: [html.P(PUBLIC_HEALTH_NOTE, className="caption")],
+              **(group_extras or {})}
+    label_style = {"font-family": BASE_FONT_FAMILY_STR, "font-size": "12pt",
+                   "margin-bottom": "0.2em", "margin-top": "0.6em"}
+    children = [html.P("The value of a missed school day follows the state chosen on the main tab (US "
+                       "average otherwise).", className="caption")]
     current_group = None
     for key, spec in COST_PARAM_SPECS.items():
         if spec["group"] != current_group:
             current_group = spec["group"]
-            children.append(html.Div(current_group, style=group_style))
-            if current_group in group_extras:
-                children += group_extras[current_group](label_style, COST_INPUT_STYLE)
-        children.append(html.Div(spec["label"], style=label_style))
-        children.append(html.Div(cost_param_inputs[key],
-                                 className="d-flex justify-content-center"))
-
-    return html.Div(
-        dbc.Accordion(
-            [dbc.AccordionItem(dbc.Col(children), title="Cost Parameters ▾",
-                               style={"textAlign": "center"})],
-            flush=True,
-            always_open=False,
-            active_item=[],
-        )
-    )
+            children.append(html.H3(current_group, className="settings-group"))
+            if current_group in extras:
+                children += extras[current_group](label_style, COST_INPUT_STYLE)
+        children.append(html.Label([html.Div(spec["label"], style=label_style), cost_param_inputs[key]],
+                                   className="d-block"))
+    return html.Div(children, className="text-center")
 
 
-def counterfactual_rates_input() -> html.Div:
-    """Counterfactual vaccination rates, shown under the vaccination rate."""
-    return html.Div([
-        html.H4("Counterfactual vaccination rates (%)", style={**SELECTOR_LABEL_STYLE}),
-        html.H3("Default: 1/3 and 2/3 of the way from the current rate to 100%.",
-                style={**SELECTOR_NOTE_STYLE}),
-        html.Div([html.Div(inp, style={"margin": "0 0.5em"}) for inp in counterfactual_rate_inputs],
-                 className="d-flex justify-content-center"),
-    ], className="d-flex flex-column align-items-center")
+def details_settings_panel(cost_group_extras=None) -> html.Div:
+    return html.Div([html.H2("Cost settings"), cost_settings(cost_group_extras)],
+                    className="settings-panel no-print")
 
 
-def scenario_view_section() -> html.Div:
-    """Choice of the scenario shown in the outbreak curves and the metrics
-    above them (view only: does not change the model inputs)."""
-    return html.Div([
-        html.Div([
-            html.Span("Scenario displayed:", style={"font-weight": "600", "margin-right": "0.6em"}),
-            dcc.Dropdown(id="scenario_view", value="base", options=[], clearable=False,
-                         searchable=False, style={"min-width": "36em", "text-align": "left"}),
-        ], className="d-flex justify-content-center align-items-center flex-wrap"),
-        html.Div(id="scenario_view_label", style={"display": "none"}),
-    ], style={"font-family": BASE_FONT_FAMILY_STR, "font-size": "13pt", "margin-top": "0.5em"})
-
-
-NOT_INCLUDED_NOTE = html.Div([
-    html.Div("Not included", style={"font-weight": "600", "margin-top": "0.8em"}),
+NOT_INCLUDED = html.Section([
+    html.H2("What is not included"),
     html.Ul([
         html.Li("Spread to students' households (very likely for measles)."),
-        html.Li("Spread to the wider community, including reintroductions into the school."),
-        html.Li("The additional cases, days lost, outpatient visits and hospitalizations that "
-                "follow from that spread. More cases in the school lead to more spread outside "
-                "it, so these totals are a lower bound."),
+        html.Li("Spread to the wider community, including new cases brought back into the school."),
+        html.Li("The additional cases, missed days, doctor visits and hospitalizations that follow from "
+                "that spread. More cases in the school lead to more spread outside it, so these totals "
+                "are a lower bound."),
         html.Li("Deaths and long-term disability."),
-        html.Li("Public health response costs (contact tracing, clinics), unless entered in the "
-                "Cost Parameters, and immune globulin for contacts who cannot be vaccinated."),
-    ], style={"margin-bottom": "0.3em"}),
-    html.Div([html.Span("Value of a lost school day: ", style={"font-weight": "600"}),
-              "current spending per pupil (US Census Bureau, Annual Survey of School System "
-              "Finances, fiscal year 2024) divided by a 180-day school year, for the selected "
-              "state (US average if none). Spending, rather than revenue, measures the resources "
-              "used to provide a school day; they are spent but wasted when a student is absent "
-              "(lost instruction). Revenue is a transfer, not a resource cost."]),
-    html.Div([html.Span("Post-exposure vaccination (PEP): ", style={"font-weight": "600"}),
-              "doses are valued halfway between the CDC Vaccines for Children price (~$27) "
-              "and the private-sector price (~$99), excluding administration. In the model, "
-              "PEP is given immediately when a case is detected, and its protection is all "
-              "or nothing and instantaneous: a recipient not yet infected becomes immune at "
-              "once with probability equal to the PEP effectiveness, and is otherwise not "
-              "protected at all. Each student accepts or refuses PEP only once."],
-             style={"margin-top": "0.3em"}),
-], style={"font-size": "11pt", "text-align": "left"})
+        html.Li("Public health response costs (contact tracing, clinics), unless entered in the cost "
+                "settings, and immune globulin for contacts who cannot be vaccinated."),
+    ]),
+])
 
-OUTCOME_OPTIONS = [
-    {"label": "Cases", "value": "cases"},
-    {"label": "Outpatient visits", "value": "outpatient_visits"},
-    {"label": "Hospitalizations", "value": "hospitalizations"},
-    {"label": "Student school days missed", "value": "total_school_days_missed"},
-    {"label": "Caregiver work days lost", "value": "total_caregiver_work_days_lost"},
-]
+CALCULATION = html.Section([
+    html.H2("How averages and costs are calculated"),
+    html.Ul([
+        html.Li("Each scenario is simulated 1000 times. Averages include simulations in which measles "
+                "does not spread."),
+        html.Li([html.B("School days missed: "), "days that sick students stay home, plus school days "
+                 "missed by quarantined students."]),
+        html.Li([html.B("Caregiver workdays missed: "), "those school days multiplied by the share of "
+                 "students who need a caregiver at home, which depends on the school type."]),
+        html.Li([html.B("Hospitalizations: "), "cases multiplied by the chance of hospitalization. "
+                 "Vaccination is assumed to protect fully against hospitalization."]),
+        html.Li([html.B("Value of a missed school day: "),
+                 "current spending per pupil (US Census Bureau, Annual Survey of School System "
+                 "Finances, fiscal year 2024) divided by a 180-day school year, for the chosen "
+                 "state (US average if none). Spending measures the resources used to provide a school "
+                 "day, which are wasted when a student is absent. It is not money the school has to pay "
+                 "again."]),
+        html.Li([html.B("Vaccination after exposure: "),
+                 "doses are valued halfway between the CDC Vaccines for Children price (about $27) and "
+                 "the private-sector price (about $99), excluding administration. In the model, doses are "
+                 "given as soon as a case is found, and either protect fully and at once or not at all."]),
+    ]),
+], id="calculation")
 
-
-def _subheading(text):
-    return html.H4(text, style={"text-align": "center", "margin-top": "1.2em",
-                                "font-family": BASE_FONT_FAMILY_STR, "font-size": "16pt",
-                                "font-weight": "500"})
-
-
-ALL_SIMS_CAPTION = ("Each box shows all simulated introductions, including those that do not "
-                    "spread (often zero). Box: 25th–75th percentiles, line: median, "
-                    "dashed line: mean.")
+ALL_SIMS_CAPTION = ("Each box shows all simulations, including those in which measles does not "
+                    "spread (often zero). Box: 25th to 75th percentiles. Line: median. "
+                    "Dashed line: average.")
 
 
-def cost_results_section():
-    note = {**SELECTOR_NOTE_STYLE, "margin-bottom": "0.6em", "line-height": "1.3"}
-    label_style = {"font-weight": "600", "margin-right": "0.8em"}
-    return dbc.Row([
-        dbc.Col(
-            dbc.Card(
-                dbc.CardBody([
-                    html.H3("Outbreak burden, costs, and the impact of higher vaccination",
-                            style={"text-align": "center", "margin-top": "1em",
-                                   "font-family": BASE_FONT_FAMILY_STR,
-                                   "font-size": "20pt", "font-weight": "500"}),
-                    html.Div([html.B("Scope: "),
-                              "spread is modelled only among the students of this school, and "
-                              "costs cover only cases and quarantined students of this school "
-                              "(see “Not included” at the end of this section)."],
-                             style={"font-family": BASE_FONT_FAMILY_STR, "font-size": "13pt",
-                                    "background-color": "#f4f8fb", "padding": "0.4em 0.8em",
-                                    "border-radius": "6px", "margin": "0.6em 0"}),
-                    _subheading("Expected cost per introduction, by component"),
-                    dcc.Graph(id="cost_bar_chart", figure=EMPTY_COST_BAR_FIG),
-                    _subheading("Total cost per introduction"),
-                    html.H3(ALL_SIMS_CAPTION, style=note),
-                    dcc.Graph(id="cost_box_chart", figure=EMPTY_BOX_FIG),
-                    _subheading("Other outcomes per introduction"),
-                    html.Div([html.Span("Outcome:", style=label_style),
-                              dcc.Dropdown(id="outcome_selector", value="cases",
-                                           options=OUTCOME_OPTIONS, clearable=False,
-                                           searchable=False, style={"min-width": "18em"})],
-                             className="d-flex justify-content-center align-items-center",
-                             style={"font-family": BASE_FONT_FAMILY_STR, "font-size": "13pt"}),
-                    html.H3(ALL_SIMS_CAPTION, style={**note, "margin-top": "0.4em"}),
-                    dcc.Graph(id="outcome_box_chart", figure=EMPTY_BOX_FIG),
-
-                    _subheading("Outcomes and costs by scenario"),
-                    html.H3("Expected values are averaged over all simulated introductions, "
-                            "including those that do not lead to an outbreak. "
-                            "In parentheses: 95% range over all simulated introductions. "
-                            "Rows ending in “if exceeds …” are 95% ranges among simulations "
-                            "exceeding the outbreak threshold.", style=note),
-                    html.Div([
-                        html.Div([html.Span("Columns shown (the base scenario is always shown):",
-                                            style=label_style),
-                                  dcc.Checklist(id="cost_cols_shown", options=[], value=[],
-                                                inline=True, inputStyle={"margin-right": "0.3em"},
-                                                labelStyle={"margin-right": "1.2em"})]),
-                        html.Div([html.Span("Add scenarios:", style=label_style),
-                                  dcc.Dropdown(id="cost_cols_added", options=[], value=[],
-                                               multi=True, placeholder="Other scenarios already "
-                                               "simulated…", style={"min-width": "30em"})],
-                                 className="d-flex align-items-center flex-wrap mt-2"),
-                    ], style={"font-family": BASE_FONT_FAMILY_STR, "font-size": "12pt",
-                              "text-align": "left", "margin-bottom": "0.8em"}),
-                    html.Div(id="cost_table"),
-                    html.Div(id="cost_notes", style={"font-size": "11pt", "text-align": "left"}),
-                    NOT_INCLUDED_NOTE,
-                ]),
-                style={'border': 'none', 'padding': '0'},
-            ),
-        ),
-    ], style={"border-top": "2px solid black", "width": "100%", "margin-top": "1em"})
+def scenario_explorer() -> html.Section:
+    return html.Section([
+        html.H2(["Explore a scenario: ", rate_input("explorer_rate", 85, "Vaccination rate (%)"),
+                 " vaccinated, ", select("explorer_strategy", DEFAULT_STRATEGY, strategy_options(),
+                                         "Outbreak response")],
+                className="graph-title", id="details_top"),
+        differs_tag("explorer_tag"),
+        html.P(id="explorer_message", className="field-message"),
+        html.Div([
+            html.Div([html.Div(id="explorer_prob_title", className="card-title"),
+                      html.Div(id="explorer_prob", className="headline")]),
+            html.Div([html.Div(id="explorer_size_title", className="card-title"),
+                      html.Div(id="explorer_size", className="headline")]),
+        ], className="headline-cards"),
+        html.P(CURVES_CAPTION, className="caption"),
+        dcc.Graph(id="explorer_plot", figure=EMPTY_SPAGHETTI_PLOT_INFECTED_MA, responsive=True,
+                  style={"height": "420px"}),
+    ])
 
 
-# Define the accordion separately
-school_district_accordion = dbc.Accordion(
-    [
-        dbc.AccordionItem(
-            html.Div(
-                [
-                    html.H3("ISD rates are district averages.", style={**SELECTOR_NOTE_STYLE}),
-                    html.H3("Rates at individual schools may be higher or lower.", style={**SELECTOR_NOTE_STYLE}),
-                    html.H3("School enrollment doesn't change automatically.",
-                            style={**SELECTOR_NOTE_STYLE, "font-weight": "bold"}),
-                    html.H3("Please update the value manually.", style={**SELECTOR_NOTE_STYLE, "font-weight": "bold"}),
-                    dbc.Col(html.Div(state_selector), className="mb-2 p-0"),
-                    dbc.Col(html.Div(county_selector), className="mb-2 p-0"),
-                    dbc.Col(html.Div(school_selector), className="mb-2 p-0"),
-                ]
-            ),
-            title="School/District Lookup ▾ ",
-            style={"font-size": "18pt", "width": "100%", "margin": "none"},
-            className="m-0"
-        ),
-    ],
-    flush=True,
-    always_open=False,  # Ensures sections can be toggled independently
-    active_item=[],  # Empty list means all sections are closed by default
-)
+def cost_results_section() -> html.Section:
+    return html.Section([
+        html.H2("Costs and other outcomes, for every scenario"),
+        html.P("In the graphs below, the percentages under the bars and boxes are vaccination rates: "
+               "your school's and the comparison rates of the first graph on the main tab. They are "
+               "grouped by outbreak response. Costs cover only the students of this school.",
+               className="caption"),
+        html.H3("Average cost, by type"),
+        html.P(PUBLIC_HEALTH_NOTE, className="note"),
+        dcc.Graph(id="cost_bar_chart", figure=EMPTY_COST_BAR_FIG),
+        html.H3("Total cost"),
+        html.P(ALL_SIMS_CAPTION, className="caption"),
+        dcc.Graph(id="cost_box_chart", figure=EMPTY_BOX_FIG),
+        html.H3("Other outcomes"),
+        html.Div([html.Span("Outcome:", className="me-2 fw-bold"),
+                  html.Div(dcc.Dropdown(id="outcome_selector", value="cases", clearable=False,
+                                        searchable=False,
+                                        options=[{"label": v, "value": k}
+                                                 for k, v in capitalized_outcomes().items()
+                                                 if k != "cost_total"]), className="wide-dropdown")],
+                   className="d-flex align-items-center flex-wrap"),
+        html.P(ALL_SIMS_CAPTION, className="caption"),
+        dcc.Graph(id="outcome_box_chart", figure=EMPTY_BOX_FIG),
+
+        html.H3("Full comparison table"),
+        html.P("In parentheses: 95% range over all simulations. Rows that mention new cases are 95% ranges "
+               "among the simulations that reach that number.", className="caption"),
+        html.Div([
+            html.Div([html.Span("Columns shown (your school is always shown):", className="me-2 fw-bold"),
+                      dcc.Checklist(id="cost_cols_shown", options=[], value=[], inline=True,
+                                    inputStyle={"margin-right": "0.3em"},
+                                    labelStyle={"margin-right": "1.2em"})]),
+            html.Div([html.Span("Add scenarios:", className="me-2 fw-bold"),
+                      html.Div(dcc.Dropdown(id="cost_cols_added", options=[], value=[], multi=True,
+                                            placeholder="Other simulated scenarios…"),
+                               className="wide-dropdown")],
+                     className="d-flex align-items-center flex-wrap mt-2"),
+        ], className="mb-3"),
+        html.Div(id="cost_table"),
+        html.Div(id="cost_notes", className="caption"),
+    ])
 
 
-def input_panel_builder(school_size_header: html.H4,
-                        school_size_input: dcc.Input,
-                        I0_header: html.H4,
-                        I0_input: dcc.Input,
-                        vaccination_rate_header: html.H4,
-                        vaccination_rate_input: dcc.Input,
-                        top_accordion: dbc.Accordion,
-                        bottom_accordion: dbc.Accordion,
-                        cost_accordion=None,
-                        testing_accordion=None,
-                        quarantine_input=None) -> dbc.Col:
-    return dbc.Col(
-        dbc.Card(
-            dbc.CardBody(
-                [
-                    *([] if testing_accordion is None else
-                      [testing_accordion] if _is_hidden(testing_accordion) else [
-                        dbc.Row(dbc.Col(testing_accordion, style={"width": "100%"}),
-                                style={"border": "2px solid #0099cc", "border-radius": "6px",
-                                       "margin": "0 0.2em 1em 0.2em"}),
-                    ]),
-                    html.H3("Model Inputs", style={"margin-left": "0.2em", "margin-top": "0.5em",
-                                                   "font-family": BASE_FONT_FAMILY_STR,
-                                                   "font-size": "24pt", "font-weight": "500",
-                                                   "textAlign": "center"}, className="mt-2"),
-                    dbc.Row([
-                        dbc.Col([
-                            html.Div(id='warning_str',
-                                     style={"color": "red", "font-size": "12", "text-align": "center"},
-                                     className="d-flex flex-column align-items-center")
-                        ])
-                    ]),
-                    html.Br(),
-                    dbc.Row([
-                        dbc.Col([
-                            html.Div(school_size_header),
-                            html.Div(school_size_input),
-                        ], className="d-flex flex-column align-items-center"),
-                    ], className="d-flex flex-column align-items-center mb-2"),
-
-                    dbc.Row([
-                        dbc.Col([
-                            html.Div(I0_header),
-                            html.Div(I0_input)
-                        ], className="d-flex flex-column align-items-center"),
-                    ], className="d-flex flex-column align-items-center mb-2"),
-
-                    dbc.Row([
-                        dbc.Col(html.Div(vaccination_rate_header),
-                                className="d-flex flex-column align-items-center"),
-                    ]),
-
-                    dbc.Row([
-                        dbc.Col([
-                            html.H3("Enter value or select from Lookup.", style={**SELECTOR_NOTE_STYLE})
-                        ]),
-                    ]),
-
-                    dbc.Row([
-                        dbc.Col([
-                            html.Div(vaccination_rate_input), html.Div(" OR ", style={"font-size": "16pt",
-                                                                                      "margin-top": "0.5em",
-                                                                                      "margin-bottom": "0.5em"}),
-                            html.Div(top_accordion, style={"width": "100%", "textAlign": "center"}),
-                        ], className="d-flex flex-column align-items-center"),
-                    ], style={} if quarantine_input is not None
-                       else {"border-bottom": "2px solid black", "margin-right": "0.2em"}),
-
-                    dbc.Row(dbc.Col(counterfactual_rates_input(), className="mt-3"),
-                            className="d-flex flex-column align-items-center"),
-
-                    *([] if quarantine_input is None else [
-                        dbc.Row(dbc.Col(quarantine_input, className="mt-3 mb-3"),
-                                style={"border-bottom": "2px solid black", "margin-right": "0.2em"}),
-                    ]),
-
-                    html.Br(),
-                    html.H3("Epidemic Parameters", style={"margin-left": "0.2em", "margin-top": "0.5em",
-                                                          "font-family": BASE_FONT_FAMILY_STR,
-                                                          "font-size": "24pt", "font-weight": "500",
-                                                          "textAlign": "center"}),
-                    html.Br(),
-                    dbc.Row(dbc.Col(html.I(
-                        "Caution – Default values reflect published estimates. Significant changes may result in inaccurate projections."),
-                        className="mb-2 align-items-center",
-                        style={"font-size": "14pt", "textAlign": "center"})),
-
-                    dbc.Row([
-                        # same gap above the separator line as after the quarantine input
-                        dbc.Col(bottom_accordion, style={"width": "100%", "textAlign": "center",
-                                                         "margin-bottom": "8px"}),
-                    ], style={} if cost_accordion is None
-                       else {"border-bottom": "2px solid black", "margin-right": "0.2em"}),
-
-                    *([] if cost_accordion is None else [
-                        html.Br(),
-                        html.H3("Cost Parameters", style={"margin-left": "0.2em", "margin-top": "0.5em",
-                                                          "font-family": BASE_FONT_FAMILY_STR,
-                                                          "font-size": "24pt", "font-weight": "500",
-                                                          "textAlign": "center"}),
-                        dbc.Row([
-                            dbc.Col(cost_accordion, className="mb-2",
-                                    style={"width": "100%", "textAlign": "center"}),
-                        ]),
-                    ]),
-                ]
-            ),
-            style={'border': 'none'}
-        ),
-        width=3, xs=12, sm=12, md=12, lg=12, xl=3,
-        style={"border-right": "2px solid black", "padding": "10px"},
-    )
-
-
-def _is_hidden(component) -> bool:
-    return (getattr(component, "style", None) or {}).get("display") == "none"
-
-
-def dashboard_input_panel(testing_accordion=None, quarantine_input=None, cost_group_extras=None):
-    return input_panel_builder(school_size_header=school_size_label,
-                               school_size_input=school_size_selector,
-                               I0_header=I0_label,
-                               I0_input=I0_selector,
-                               vaccination_rate_header=vaccination_rate_label,
-                               vaccination_rate_input=vaccination_rate_selector,
-                               top_accordion=school_district_accordion,
-                               bottom_accordion=epi_params_accordion,
-                               cost_accordion=cost_params_accordion(cost_group_extras),
-                               testing_accordion=testing_accordion,
-                               quarantine_input=quarantine_input)
+def details_results() -> html.Div:
+    return html.Div([scenario_explorer(), cost_results_section(), CALCULATION, NOT_INCLUDED,
+                     html.Section([html.H2("Model and data sources"), methods_section()])],
+                    className="details-results")

@@ -7,24 +7,29 @@ import dash_bootstrap_components as dbc
 from app_styles import SELECTOR_LABEL_STYLE, BASE_FONT_FAMILY_STR, SELECTOR_NOTE_STYLE, \
     BOTTOM_CREDITS_TEXT_STYLE
 
-# Navbar component
+# Navbar component, with the two page tabs
+page_tabs = dbc.Tabs([dbc.Tab(label="Your school", tab_id="main"),
+                      dbc.Tab(label="Details & assumptions", tab_id="details")],
+                     id="tabs", active_tab="main", className="page-tabs no-print")
+
 navbar = dbc.Navbar(
     dbc.Container(
         [
-            html.Img(
-                src="/assets/epiengage_logo_orange.png",  # Place the image in the "assets" folder
-                height="50",
-                className="header-logo",
-                style={"marginRight": "10px"},
-            ),
-            html.Div("epiENGAGE Measles Outbreak Simulator",
-                     style={"color": "white", "fontSize": "24px", "fontWeight": "bold", "textAlign": "right"}),
+            html.Div([
+                html.Img(
+                    src="/assets/epiengage_logo_orange.png",  # Place the image in the "assets" folder
+                    height="50",
+                    className="header-logo",
+                    alt="epiENGAGE",
+                ),
+                page_tabs,
+            ], className="header-left"),
+            html.Div("epiENGAGE Measles Outbreak Simulator", className="header-title"),
         ],
         fluid=True,
     ),
     color="#102c41",
     dark=True,
-    fixed="top"
 )
 
 # Footer component
@@ -52,65 +57,93 @@ vaccination_rate_label = html.H4('Vaccination rate (%)', style={**SELECTOR_LABEL
 
 school_size_label = html.H4('School enrollment', style={**SELECTOR_LABEL_STYLE})
 
-I0_label = html.H4('Students initially infected', style={**SELECTOR_LABEL_STYLE})
+I0_label = html.H4('Students infected at the start', style={**SELECTOR_LABEL_STYLE})
 
-R0_label = html.H4(['Basic reproduction number (R0)'], style={**SELECTOR_LABEL_STYLE})
+R0_label = html.H4(['How contagious measles is (R0)'], style={**SELECTOR_LABEL_STYLE})
 
-latent_period_label = html.H4('Average latent period (days)', style={**SELECTOR_LABEL_STYLE})
+latent_period_label = html.H4('Days from infection to becoming contagious (latent period)', style={**SELECTOR_LABEL_STYLE})
 
-infectious_period_label = html.H4('Average infectious period (days)', style={**SELECTOR_LABEL_STYLE})
+infectious_period_label = html.H4('Contagious days at school (infectious period)', style={**SELECTOR_LABEL_STYLE})
 
-threshold_selector_label = html.H4('Minimum outbreak size (new infections)', style={**SELECTOR_LABEL_STYLE})
+threshold_selector_label = html.H4('New cases that count as an outbreak', style={**SELECTOR_LABEL_STYLE})
 
-vaccine_efficacy_selector_label = html.H4('Vaccine efficacy - susceptibility (%)', style={**SELECTOR_LABEL_STYLE})
+vaccine_efficacy_selector_label = html.H4('Vaccine protection against infection (%)', style={**SELECTOR_LABEL_STYLE})
 
-vaccinated_infectiousness_selector_label = html.H4('Vaccine efficacy - infectiousness (%)', style={**SELECTOR_LABEL_STYLE})
-
-
-def school_outbreak_projections_header():
-
-    TITLE_STYLE = {
-        "text-align": "center",
-        "font-family": BASE_FONT_FAMILY_STR,
-        "font-size": "24pt",
-        "font-weight": "500"
-    }
-
-    # Define the list of texts
-    texts = [
-        "School Outbreak Projections",
-        "Projections do not account for infections "
-        "among non-students in the surrounding community.",
-    ]
-
-    # Generate the H3 components dynamically
-    return html.Div([
-        html.H3(text, style=TITLE_STYLE if i == 0 else SELECTOR_NOTE_STYLE)
-        for i, text in enumerate(texts)])
+vaccinated_infectiousness_selector_label = html.H4('Vaccine reduction in spread, if infected (%)', style={**SELECTOR_LABEL_STYLE})
 
 
 # bottom info section
-def bottom_info_section():
+def methods_section():
     return html.Div([
-            html.A("MEASLES VACCINATION: ", style={"fontWeight": "bold", "fontSize": "18px"}),
+            html.A("MEASLES VACCINATION: ", style={"fontWeight": "bold", "fontSize": "16px"}),
             html.A("Two doses of the MMR vaccine are recommended by doctors as the best way to protect against measles, mumps, and rubella. For additional information about measles vaccines, visit the ["),
             html.A("CDC's MMR vaccination webpage", href="https://www.cdc.gov/vaccines/vpd/mmr/public/index.html",
                    target="_blank", style={"color": "#1b96bf", "textDecoration": "none"}),
             html.A("]."),
             html.Ul("", style={"margin-bottom": "1em"}),
-            html.A("MODEL: ", style={"fontWeight": "bold", "fontSize": "18px"}),
-            html.A(
-                "This dashboard uses a stochastic agent-based model that follows each enrolled student individually. "
-                "Students are divided into grades and classes, and each student's risk of infection comes from infectious "
-                "students in their class, their grade, and the whole school (see School structure under Change Parameters). "
-                "After infection, a student goes through a latent period and then an infectious period of about 8 days; "
-                "the rash appears halfway through the infectious period, and cases stay home (isolation) from 1 day after "
-                "rash onset. Vaccination reduces both susceptibility to infection and infectiousness when infected. "
-                "Besides isolation of cases, the model simulates quarantine of unvaccinated students (classmates, grade, "
-                "or whole school) and post-exposure vaccination (PEP), and compares these with higher vaccination rates. "
-                "The model includes only enrolled students: spread to households and the wider community is not modelled, "
-                "nor are other measures such as active case finding or vaccination campaigns outside the school. "),
-            html.Ul("", style={"margin-bottom": "0.5em"}),
+            html.A("MODEL: ", style={"fontWeight": "bold", "fontSize": "16px"}),
+            html.A("The dashboard uses a stochastic agent-based model of one school. It follows each enrolled "
+                   "student individually, day by day (in steps of 6 hours), and includes random chance, so the "
+                   "same school can have very different outbreaks. Unless stated otherwise, the values below "
+                   "are the defaults, which can be changed under Epidemic settings (main tab) and in the cost "
+                   "settings (this tab)."),
+            html.Ul([
+                html.Li([html.B("Who is modelled. "),
+                         "Only the students enrolled in the school (the enrollment entered on the main tab). "
+                         "Staff, households and the wider community are not modelled (see What is not "
+                         "included)."]),
+                html.Li([html.B("School structure. "),
+                         "Students are split equally across grades (6 by default), and each grade into classes "
+                         "of about 22 students. Each student's risk of infection comes from infectious students "
+                         "in their class (50% of the risk by default), their grade (20%) and the whole school "
+                         "(30%), with contacts spread evenly within each group. Because infections concentrate "
+                         "in classrooms, the transmission rate is scaled up slightly (by 1.20) so that, at 85% "
+                         "vaccination, outbreaks have the same average size as in a school where everyone "
+                         "mixes equally."]),
+                html.Li([html.B("Course of infection. "),
+                         "After infection, a student is infected but not yet contagious for 10.5 days on "
+                         "average (5 to 18 days). They are then contagious for about 8 days (6 to 10 days). "
+                         "The rash appears halfway through that period. Both durations vary at random from "
+                         "student to student. Infected students then recover and are immune."]),
+                html.Li([html.B("How contagious measles is. "),
+                         "The transmission rate is set so that, in a school where nobody is immune, each case "
+                         "infects 15 others on average (R", html.Sub("0"), ") during the about 5 days that they "
+                         "are contagious at school before being isolated."]),
+                html.Li([html.B("Vaccination. "),
+                         "The vaccination rate is the share of students with MMR vaccination. Vaccinated "
+                         "students are chosen at random, and their risk of infection from each contact is "
+                         "reduced by 99.7%. A vaccinated student who is infected anyway is 95% less contagious. "
+                         "The students infected at the start are unvaccinated."]),
+                html.Li([html.B("Isolation of cases. "),
+                         "Every case is detected 1 day after their rash appears, and stays home from then on: "
+                         "they no longer infect other students. This applies under every outbreak response, "
+                         "including no intervention."]),
+                html.Li([html.B("Quarantine. "),
+                         "When a case is detected, unvaccinated students who are not known to have had measles "
+                         "are excluded from school: the classmates of the case, the whole grade, or the whole "
+                         "school, depending on the response. Quarantine lasts 21 days by default. Quarantine "
+                         "removes 90% of a student's school contacts, in both directions. A "
+                         "student already in quarantine is not quarantined again; they can be after release. "
+                         "Vaccinated students are never quarantined."]),
+                html.Li([html.B("Vaccination after exposure. "),
+                         "When a case is detected, unvaccinated students in the whole school (by default) who "
+                         "are not known to have had measles are offered an MMR dose at once. Each student "
+                         "decides once: 50% accept by default. The dose protects 83% of the students who "
+                         "were not yet infected, fully and at once, and does not protect students who were "
+                         "already infected (doses are still counted). By default, students who accept are not "
+                         "quarantined, and this response is combined with no quarantine. Both can be changed in "
+                         "the post-exposure vaccination settings."]),
+                html.Li([html.B("Simulations. "),
+                         "Each scenario (a vaccination rate and an outbreak response) is simulated 1000 times "
+                         "over 250 days, starting with the students infected at the start. A simulation stops "
+                         "early once nobody is infected. Every scenario uses the same random number sequence, "
+                         "so differences between scenarios come from the settings rather than chance."]),
+                html.Li([html.B("From cases to missed days and costs. "),
+                         "The model counts cases (vaccinated and unvaccinated) and the days students spend in "
+                         "quarantine. Missed school days, caregiver workdays, hospitalizations, doctor visits "
+                         "and costs are calculated from those counts, as described in How averages and costs "
+                         "are calculated (above)."]),
+            ], style={"margin-bottom": "0.5em"}),
             html.A("The default parameters are based on estimates that are widely used by public health agencies: "),
             html.A(["(1) a basic reproduction number (",
                 html.I([html.A(["R"])]), html.Sub("0"), ") of 15 ["]),
@@ -139,25 +172,28 @@ def bottom_info_section():
             html.A("]. "),
             html.Ul("", style={"margin-bottom": "0.5em"}),
             html.A(
-                ["The basic reproduction number is the expected number of people a single case will infect, assuming nobody has immunity from vaccination or prior infection. If prior immunity exists due to vaccination, the effective reproduction number at the start of an outbreak will be lower than the basic reproduction number. Individual schools may experience higher or lower ",
+                ["The basic reproduction number is the average number of people a single case will infect, assuming nobody has immunity from vaccination or prior infection. If prior immunity exists due to vaccination, the effective reproduction number at the start of an outbreak will be lower than the basic reproduction number. Individual schools may experience higher or lower ",
                  html.I([html.A(["R"])]), html.Sub("0"), " values depending on classroom structures, daily activities, and other contextual factors."]),
             html.Ul("", style={"margin-bottom": "1em"}),
-            html.A("KEY OUTBREAK STATISTICS: ", style={"fontWeight": "bold", "fontSize": "18px"}),
-            html.A(["These values are derived from 1000 stochastic simulations. The default outbreak threshold of", html.I("10 additional infections"), html.A(" can be adjusted under ")]),
-            html.I("Change Parameters"),
+            html.A("CHANCE AND SIZE OF AN OUTBREAK: ", style={"fontWeight": "bold", "fontSize": "16px"}),
+            html.A(["These values come from 1000 simulations that include random chance. The default definition of an outbreak, ", html.I("10 or more new cases"), html.A(", can be changed under ")]),
+            html.I("Epidemic settings"),
             html.A("."),
             html.Ul([
-                html.Li([html.I("Chance of Exceeding 10 Infections"), html.A([
-                    " – The proportion of simulations (out of 1000) in which at least 10 additional students become infected (excluding the initial cases). The threshold of 10 infections was chosen to distinguish introductions that lead to sustained transmission from those that quickly fade out."])]),
-                html.Li([html.I("Likely Outbreak Size"),
-                         " – Among simulations that surpass the 10-infection threshold, the total number of infected students is calculated for both vaccinated and unvaccinated (including the initially infected unvaccinated students). The reported ranges correspond to the middle 95% of these values (i.e., the 2.5th to 97.5th percentile).",
+                html.Li([html.I("Chance of an outbreak"), html.A([
+                    " – The proportion of simulations (out of 1000) in which at least 10 additional students become infected (excluding the initial cases). The threshold of 10 was chosen to separate outbreaks that keep spreading from cases that quickly fade out."])]),
+                html.Li([html.I("Likely outbreak size"),
+                         " – Among simulations that reach 10 new cases, the total number of infected students is calculated for both vaccinated and unvaccinated (including the initially infected unvaccinated students). The reported ranges correspond to the middle 95% of these values (i.e., the 2.5th to 97.5th percentile).",
                          html.Br(style={"margin": "0", "padding": "0"})]),
             ], style={"margin-bottom": "1em"}),
-            html.A("PROJECTIONS: ", style={"fontWeight": "bold", "fontSize": "18px"}),
-            html.A(
-                "The 20 curves in the graph correspond to 20 independent stochastic simulations. The y-axis values are seven-day moving averages of the total number of people currently infected (both exposed and infectious cases). The highlighted curve corresponds to the simulation that produced a total outbreak size closest to the median across the 1000 simulations. Variations between simulation curves are expected, as the model accounts for inherent randomness and uncertainty present under real-world conditions."),
+            html.A("AVERAGES AND RANGES: ", style={"fontWeight": "bold", "fontSize": "16px"}),
+            html.A("Averages are taken over all 1000 simulations, including those in which measles does not spread. Ranges cover the middle 95% of all simulations. Hospitalizations are averages too: 7% of unvaccinated cases by default, and none of the vaccinated cases, because vaccination is assumed to protect fully against hospitalization."),
             html.Ul("", style={"margin-bottom": "1em"}),
-            html.A("VACCINE RATES: ", style={"fontWeight": "bold", "fontSize": "18px"}),
+            html.A("OUTBREAK CURVES: ", style={"fontWeight": "bold", "fontSize": "16px"}),
+            html.A(
+                "The 20 curves in the graph correspond to 20 independent simulations. The y-axis values are seven-day moving averages of the total number of people currently infected (both exposed and infectious cases). The highlighted curve corresponds to the simulation that produced a total outbreak size closest to the median across the 1000 simulations. Simulation curves differ from each other because the model accounts for inherent randomness and uncertainty present under real-world conditions."),
+            html.Ul("", style={"margin-bottom": "1em"}),
+            html.A("VACCINE RATES: ", style={"fontWeight": "bold", "fontSize": "16px"}),
             html.A("The School/District lookup menu provides MMR vaccination rates for schools and school districts, based on data reported by individual cities, counties, or states. Unless otherwise noted, these estimates reflect the specific grade level indicated (e.g., kindergarten or 7th grade). The school year that each state's data covers is shown in parentheses, before the data source. Please note that these values may be outdated and may not represent all grade levels within a school. For additional information, please refer to the original sources below."),
             html.Ul([
                 html.Li([html.A("Alabama (2023-2024, "),
@@ -278,27 +314,27 @@ def bottom_info_section():
                 #          html.A(")")]),
             ], style={"margin-bottom": "1em"}),
             html.Ul("", style={"margin-bottom": "1em"}),
-            html.A("ADDITIONAL DETAILS: ", style={"fontWeight": "bold", "fontSize": "18px"}),
+            html.A("ADDITIONAL DETAILS: ", style={"fontWeight": "bold", "fontSize": "16px"}),
             html.A("epiENGAGE Measles Outbreak Simulator - Model Details",
                    href="/assets/epiENGAGE_Measles_Outbreak_Simulator–Model Details-2025.pdf", target="_blank",
                    style={"color": "#1b96bf", "textDecoration": "none"}),
             html.Ul("", style={"margin-bottom": "1em"}),
-            html.A("For questions, please contact ", style={"fontSize": "18px", "font-style": "italic"}),
+            html.A("For questions, please contact ", style={"fontSize": "16px", "font-style": "italic"}),
             html.A("epiengage@austin.utexas.edu", href="mailto:epiengage@austin.utexas.edu", target="_blank",
                    style={"color": "#1b96bf", "textDecoration": "none", "font-style": "italic"}),
             html.A("."),
             html.Ul("", style={"margin-bottom": "1em"}),
             html.A(
                 "This dashboard was developed with support from the CDC’s Center for Forecasting and Outbreak Analytics.",
-                style={"fontSize": "18px", "font-style": "italic"}),
+                style={"fontSize": "16px", "font-style": "italic"}),
         ],
             style={
-                "backgroundColor": "#eaebec",
+                "backgroundColor": "#f3f5f6",
                 "color": "black",
-                "padding": "10px",
+                "padding": "16px",
                 "textAlign": "left",
                 "marginBottom": "10px",
-                "fontSize": "18px"
+                "fontSize": "16px"
             })
 
 def bottom_credits():
@@ -312,4 +348,4 @@ def bottom_credits():
                        href="https://research.utexas.edu", target="_blank",
                        style={**BOTTOM_CREDITS_TEXT_STYLE}),
             ], style={"textAlign": "center", "padding": "10px"}), width=12)
-        ], style={"backgroundColor": "#292929", "marginTop": "auto"})
+        ], style={"backgroundColor": "#292929", "marginTop": "auto"}, className="credits")

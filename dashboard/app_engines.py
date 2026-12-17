@@ -6,25 +6,23 @@ Data flow (all engines produce the same `sim_results` structure):
 
   inputs ──build_request (browser)──> sim_request ─┬─ run_server_simulations (Python) ─┐
                                                    └─ engines.run_browser (JavaScript) ─┴─> sim_results
-  sim_results ──display_sim_results (Python)──> figure, statistics, cost stores, timing
+  sim_results ──app_main_tab.update_summary (Python)──> scenario_summary (main tab)
+  sim_results ──display_sim_results, app.update_cost_results──> details tab, timing
   spaghetti figure ──engines.end_to_end (browser)──> end-to-end time
 """
-import numpy as np
 from dash import html, dcc, callback, clientside_callback, ClientsideFunction, \
     Output, Input, State
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
-import measles_single_population as msp
 from app_styles import BASE_FONT_FAMILY_STR, BASE_FONT_STYLE, SELECTOR_NOTE_STYLE, \
     SELECTOR_LABEL_STYLE
-from app_computation_functions import dashboard_results_fig, \
-    EMPTY_SPAGHETTI_PLOT_INFECTED_MA, dashboard_exceedance_prob_str, \
-    dashboard_percentiles_str
-from app_selectors import counterfactual_rate_inputs, COST_DROPDOWN_STYLE, COST_DROPDOWN_CLASS
+from app_selectors import COST_DROPDOWN_STYLE, COST_DROPDOWN_CLASS
 from model_engines import ENGINES, DEFAULT_ENGINE, ABM_STRUCTURES, ABM_PERIODS, \
     ABM_SCHOOL_BETA_MULTIPLIER, ABM_QUARANTINE, ABM_SETTINGS_DEFAULT, SCENARIO_GROUPS_ABM, \
-    group_label, run_server_engine
+    run_server_engine
+from app_text import capitalize, strategy_label
+from app_main_tab import summary_key
 
 N_REPS_OPTIONS = [100, 500, 1000, 2000, 5000, 10000]
 N_CURVES = 20
@@ -56,6 +54,7 @@ def engine_stores(seed: int) -> list:
         dcc.Store(id="engine_config", data=engine_config(seed)),
         dcc.Store(id="sim_request", data=None),
         dcc.Store(id="sim_results", data=None),
+        dcc.Store(id="scenario_summary", data=None),
     ]
 
 
@@ -101,66 +100,56 @@ def engine_testing_accordion() -> html.Div:
         flush=True, always_open=True, active_item=[]))      # collapsed by default
 
 
-def quarantine_input() -> html.Div:
-    """Quarantine selector and quarantine length, shown with the model inputs
-    (school enrollment, vaccination rate...). Only the agent-based engines
-    simulate quarantine."""
-    d = ABM_SETTINGS_DEFAULT
-    num_style = {**BASE_FONT_STYLE, "textAlign": "center", "width": "7ch"}
+def quarantine_length_input() -> html.Div:
+    """Quarantine length, with the epidemic settings of the main tab."""
     return html.Div([
-        html.H4("Quarantine of unvaccinated students", style={**SELECTOR_LABEL_STYLE}),
-        html.H3("Students stay home after a case is isolated.",
-                style={**SELECTOR_NOTE_STYLE}),
-        dcc.Dropdown(id="abm_quarantine", value=d["quarantine"], clearable=False,
-                     searchable=False,
-                     options=[{"label": "No quarantine", "value": "none"},
-                              {"label": "Classmates", "value": "class"},
-                              {"label": "Grade", "value": "grade"},
-                              {"label": "Whole school", "value": "school"}],
-                     style={**BASE_FONT_STYLE, "width": "14em", "textAlign": "left"}),
-        html.H4("Quarantine length (days)",
-                style={**SELECTOR_LABEL_STYLE, "margin-top": "0.8em"}),
-        dcc.Input(id="quarantine_length", type="number", value=d["quarantine_days"],
-                  min=1, max=60, step=1, debounce=True, style=num_style),
+        html.H4("Quarantine length (days)", style={**SELECTOR_LABEL_STYLE, "margin-top": "0.8em"}),
+        html.H3("How long unvaccinated students stay home after a case is found.",
+                style={**SELECTOR_NOTE_STYLE, "line-height": "1.2"}),
+        dcc.Input(id="quarantine_length", type="number", value=ABM_SETTINGS_DEFAULT["quarantine_days"],
+                  min=1, max=60, step=1, debounce=True,
+                  style={**BASE_FONT_STYLE, "textAlign": "center", "width": "7ch"}),
     ], className="d-flex flex-column align-items-center")
 
 
 def pep_input(label_style: dict, input_style: dict) -> list:
-    """Post-exposure vaccination (PEP) inputs, shown in the Cost Parameters
-    under the PEP heading (styles of the cost parameter inputs). They are
-    simulation inputs: changing them re-runs the PEP scenarios."""
+    """Inputs for vaccination after exposure (PEP), in the settings of the
+    details tab. They are simulation inputs: changing them re-runs the PEP
+    scenarios only."""
     d = ABM_SETTINGS_DEFAULT
     center = "d-flex justify-content-center"
+    dropdown = dict(clearable=False, searchable=False, className=COST_DROPDOWN_CLASS,
+                    style=COST_DROPDOWN_STYLE)
     return [
-        html.H3("Separate scenario group. Each time a case is "
-                "detected, unvaccinated students in the selected scope who are not known "
-                "to be sick and have not been offered PEP yet are offered an MMR dose, "
-                "immediately. Each student accepts or refuses once (uptake); refusers are "
-                "not offered PEP again. Protection is all or nothing and instantaneous: a "
-                "recipient not yet infected becomes immune at once with probability equal "
-                "to the effectiveness, and is otherwise not protected at all. Recipients "
-                "already infected are not protected, but their dose is counted. The "
-                "selected quarantine still applies to the other students.",
-                style={**SELECTOR_NOTE_STYLE, "line-height": "1.2", "margin-top": "0.4em"}),
-        html.Div("Students offered PEP", style=label_style),
-        html.Div(dcc.Dropdown(id="pep_scope", value=d["pep_scope"], clearable=False,
-                              searchable=False,
+        html.H3("Also called post-exposure prophylaxis (PEP). Each time a case is found, unvaccinated "
+                "students who are not known to be sick are offered an MMR dose right away. Each "
+                "student accepts or refuses once. The dose either protects fully and at once, or "
+                "not at all. Doses given to students who are already infected do not protect them.",
+                style={**SELECTOR_NOTE_STYLE, "line-height": "1.3", "margin-top": "0.4em"}),
+        html.Div("Students offered a dose", style=label_style),
+        html.Div(dcc.Dropdown(id="pep_scope", value=d["pep_scope"],
                               options=[{"label": "Classmates of the case", "value": "class"},
                                        {"label": "Grade of the case", "value": "grade"},
-                                       {"label": "Whole school", "value": "school"}],
-                              className=COST_DROPDOWN_CLASS, style=COST_DROPDOWN_STYLE),
+                                       {"label": "Whole school", "value": "school"}], **dropdown),
                  className=center),
-        html.Div("PEP uptake (%)", style=label_style),
-        html.Div(dcc.Input(id="pep_uptake", type="number", value=100 * d["pep_uptake"],
+        html.Div("Students who accept (%)", style=label_style),
+        html.Div(dcc.Input(id="pep_uptake", type="number", value=round(100 * d["pep_uptake"]),
                            min=0, max=100, step=1, debounce=True, style=input_style),
                  className=center),
-        html.Div("PEP effectiveness (%)", style=label_style),
+        html.Div("Effectiveness of the dose (%)", style=label_style),
         html.Div(dcc.Input(id="pep_effectiveness", type="number",
-                           value=100 * d["pep_effectiveness"],
+                           value=round(100 * d["pep_effectiveness"]),
                            min=0, max=100, step=1, debounce=True, style=input_style),
+                 className=center),
+        html.Div("Combined with a quarantine of", style=label_style),
+        html.Div(dcc.Dropdown(id="abm_quarantine", value=d["quarantine"],
+                              options=[{"label": "Nobody", "value": "none"},
+                                       {"label": "Classmates", "value": "class"},
+                                       {"label": "Grade", "value": "grade"},
+                                       {"label": "Whole school", "value": "school"}], **dropdown),
                  className=center),
         dcc.Checklist(id="pep_skip_quarantine", value=["on"] if d["pep_skip_quarantine"] else [],
-                      options=[{"label": " PEP recipients skip quarantine", "value": "on"}],
+                      options=[{"label": " Students who accept skip quarantine", "value": "on"}],
                       inputStyle={"margin-right": "0.3em"},
                       style={**label_style, "margin-top": "0.8em"}),
     ]
@@ -197,9 +186,10 @@ clientside_callback(
      Input("pep_uptake", "value"),
      Input("pep_effectiveness", "value"),
      Input("pep_skip_quarantine", "value"),
-     Input("n_reps_selector", "value")] +
-    [Input(inp.id, "value") for inp in counterfactual_rate_inputs] +
-    [State("engine_config", "data")],
+     Input("n_reps_selector", "value"),
+     # comparison rates, set by app_main_tab.manage_comparison_rates
+     Input("grid_rates", "data"),
+     State("engine_config", "data")],
 )
 
 @callback(Output("abm_isolation", "options"), Input("abm_periods", "value"))
@@ -232,118 +222,31 @@ def run_server_simulations(req):
     if req is None or (req["valid"] and req["is_browser"]):
         raise PreventUpdate
     if not req["valid"]:
-        return {"valid": False}
+        return {"valid": False, "request_id": req.get("request_id")}
     p = req["params"]
     result = run_server_engine(req["engine"], p, req["vax_rates_pct"], req["abm_settings"],
                                req["n_reps"], req["n_curves"], req["seed"], rerun=req.get("rerun", 0))
-    result.update(valid=True, I0=p["I0"][0], threshold=int(p["threshold_values"][0]),
+    result.update(valid=True, request_id=req.get("request_id"), I0=p["I0"][0], threshold=int(p["threshold_values"][0]),
                   population=int(p["population"][0]),
                   quarantine_scope=req["abm_settings"]["quarantine"])
     return result
 
 
 def scenario_key(s: dict) -> str:
-    """Identifies a scenario of the grid: group (None for compartmental) and
-    rate index (0 = current rate)."""
-    return f"{s.get('group')}|{s['rate_index']}"
+    """Identifies a scenario of the grid by its response (None for
+    compartmental) and vaccination rate."""
+    return summary_key(s.get("group"), s["vax_rate_pct"])
 
 
-def scenario_name(s: dict, base_quarantine: str | None, is_base=False) -> str:
-    rate = f"{s['vax_rate_pct']:g}% vaccinated"
-    kind = "current" if s["rate_index"] == 0 else "counterfactual"
-    return f"{rate}, {group_label(s.get('group'), base_quarantine).lower()}" + \
-        (" (base scenario)" if is_base else f" ({kind} rate)")
+def scenario_name(s: dict, pep_quarantine: str | None) -> str:
+    return f"{s['vax_rate_pct']:g}% vaccinated, {strategy_label(s.get('group'), pep_quarantine).lower()}"
 
 
-@callback(
-    [Output("scenario_view", "options"),
-     Output("scenario_view", "value")],
-    Input("sim_results", "data"),
-    State("scenario_view", "value"),
-)
-def update_scenario_view_options(res, current):
-    """Options of the "scenario displayed" dropdown (view only: the main
-    selectors still define the base scenario). Keeps the current choice when
-    it still exists."""
-    if not res or not res.get("valid"):
-        return [], "base"
-    q = res.get("quarantine_scope")
-    scen = res["scenarios"]
-    options = [{"label": "Base: " + scenario_name(scen[0], q, is_base=True), "value": "base"}]
-    options += [{"label": scenario_name(s, q), "value": scenario_key(s)} for s in scen[1:]]
-    values = {o["value"] for o in options}
-    return options, current if current in values else "base"
-
-
-def find_scenario(res: dict, view: str | None) -> tuple[dict, bool]:
-    """(scenario, is_base) for a "scenario displayed" value."""
-    scen = res["scenarios"]
-    if view and view != "base":
-        for s in scen[1:]:
-            if scenario_key(s) == view:
-                return s, False
-    return scen[0], True
-
-
-@callback(
-    [Output("spaghetti_plot", "figure"),
-     Output("prob_threshold_plus_new_str", "children"),
-     Output("cases_expected_over_threshold_str", "children"),
-     Output("cases_expected_over_threshold_vaccinated_str", "children"),
-     Output("outbreak_title", "children"),
-     Output("cases_condition", "children"),
-     Output("scenario_view_label", "children"),
-     Output("scenario_view_label", "style")],
-    [Input("sim_results", "data"),
-     Input("scenario_view", "value")],
-)
-def display_sim_results(res, view):
-    """Same statistics and figure as the production dashboard, whatever the
-    engine, for the scenario chosen in "scenario displayed" (base by default)."""
-    if not res or not res.get("valid"):
-        return EMPTY_SPAGHETTI_PLOT_INFECTED_MA, "", "", "", "", "", "", {"display": "none"}
-
-    I0, threshold = res["I0"], res["threshold"]
-    sc, is_base = find_scenario(res, view)
-    unvax, vax = np.asarray(sc["new_unvax"]), np.asarray(sc["new_vax"])
-    total = unvax + vax
-    over = total >= threshold
-
-    prob_str = dashboard_exceedance_prob_str(over.mean())
-    if not over.any():
-        unvax_str, vax_str = f"Fewer than {threshold} new infections", ""
-    else:
-        u_lb, u_ub = np.percentile(unvax[over], [2.5, 97.5])
-        v_lb, v_ub = np.percentile(vax[over], [2.5, 97.5])
-        unvax_str = "Unvaccinated cases: " + dashboard_percentiles_str(I0, u_lb, u_ub)
-        vax_str = "Vaccinated cases: " + dashboard_percentiles_str(0, v_lb, v_ub)
-
-    curves = np.asarray(sc["curves"], dtype=float)
-    if not sc["curves_are_ma7"]:
-        curves = msp.calculate_np_moving_average(curves, 7)
-    n_curves, n_days = curves.shape
-    df_spaghetti = msp.transform_matrix_to_long_df(
-        curves.T, colnames=list(range(n_curves)), id_col="day", var_name="simulation_idx",
-        id_values=np.arange(1, n_days + 1), value_name="result")
-    ix_median = int(np.argmin(np.abs(np.asarray(sc["curve_new_total"]) - np.median(total))))
-    fig = dashboard_results_fig(df_spaghetti=df_spaghetti, index_sim_closest_median=ix_median,
-                                nb_curves_displayed=N_CURVES, curve_selection_seed=12345)
-
-    label_style = {"text-align": "center", "font-family": BASE_FONT_FAMILY_STR,
-                   "font-size": "15pt", "padding": "0.3em 0.6em", "border-radius": "6px",
-                   "margin-top": "0.5em"}
-    if is_base:
-        label = ["Showing: ", html.B(scenario_name(sc, res.get("quarantine_scope"), is_base=True))]
-        style = {**label_style, "background-color": "#f4f8fb"}
-    else:
-        label = ["Showing an alternative scenario: ",
-                 html.B(scenario_name(sc, res.get("quarantine_scope"))),
-                 ". The model inputs on the left still describe the base scenario."]
-        style = {**label_style, "background-color": "#fff3e0", "border": "1px solid #bf5700"}
-
-    return fig, prob_str, unvax_str, vax_str, \
-        f"Chance of exceeding {threshold} new infections", \
-        f"*if exceeds {threshold} new infections*", label, style
+def school_scenario(scenarios: list[dict], strategy: str | None) -> dict:
+    """The school's current situation: its rate and the selected response
+    (compartmental engines: the only scenario at that rate)."""
+    current = [s for s in scenarios if s["rate_index"] == 0]
+    return next((s for s in current if s.get("group") == strategy), current[0])
 
 
 @callback(Output("timing_summary", "children"), Input("sim_results", "data"))
@@ -361,9 +264,8 @@ def timing_table(res) -> html.Div:
         rows.append(("Outbreak curves (20 simulations per scenario, separate model)", t["curves_ms"]))
     reused = t.get("reused") or [False] * len(t["scenario_ms"])
     q = res.get("quarantine_scope")
-    for i, (s, ms, hit) in enumerate(zip(res["scenarios"], t["scenario_ms"], reused)):
-        name = scenario_name(s, q, is_base=(i == 0))
-        rows.append((name[0].upper() + name[1:] + (" — reused (inputs unchanged)" if hit else ""), ms))
+    for s, ms, hit in zip(res["scenarios"], t["scenario_ms"], reused):
+        rows.append((capitalize(scenario_name(s, q)) + (" — reused (inputs unchanged)" if hit else ""), ms))
     if where == "server":
         threads = f"{t['threads']} thread{'s' if t['threads'] > 1 else ''} on the server"
     else:
