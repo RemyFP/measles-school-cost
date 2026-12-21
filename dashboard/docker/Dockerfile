@@ -14,6 +14,9 @@ WORKDIR /measles-school-cost/dashboard/
 
 # Compile the Numba kernels once here: they are cached next to abm/*.py, so
 # each worker loads them in a fraction of a second instead of compiling.
-RUN python -c "import model_engines; model_engines.warm_up()"
+# Importing the app also simulates the default page's scenarios and saves them
+# (precomputed/, see app_prerender.py): every worker reads them at startup, so
+# the page opens with its results instead of simulating them first.
+RUN python -c "import app"
 
 CMD ["gunicorn", "-c", "./gunicorn_conf.py", "app:server" ]

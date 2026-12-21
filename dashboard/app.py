@@ -25,10 +25,12 @@ from app_dynamic_graphics import school_settings_panel, details_settings_panel, 
 from app_computation_functions import cost_results_table, cost_bar_fig, scenario_box_fig, \
     EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG
 from app_selectors import SELECTOR_DEFAULTS, comparison_rate_inputs
-from app_main_tab import main_results, cost_params_from_inputs, sim_info, school_rate, \
+from app_main_tab import O2_RATE_IDS, main_results, cost_params_from_inputs, sim_info, school_rate, \
     COST_INPUT_IDS, RATE_SLOTS
 from app_text import OUTCOMES, STRATEGIES, capitalize, strategy_label, rate_text
-from app_share import share_config, link_ids, parse_link, apply_values, RATE_IDS
+from app_share import share_config, link_ids, parse_link, link_tab, apply_values, components_by_id, \
+    RATE_IDS
+from app_prerender import prerender, prepare_default
 from cost_model import COST_DEFAULTS, ADULT_CASE_RATIO, N_COUNTERFACTUALS, \
     summarize_scenario, compute_outbreak_costs, school_day_value, \
     caregiver_shares, school_type_from_grade
@@ -577,7 +579,9 @@ result = subprocess.run("git symbolic-ref -q --short HEAD || git describe --tags
 version = result.stdout.decode("utf-8").strip() if result.stdout else "Unknown"
 
 app = Dash(
-    prevent_initial_callbacks='initial_duplicate')
+    prevent_initial_callbacks='initial_duplicate',
+    # gzip / brotli responses (flask-compress): plotly.min.js 4.5 MB -> about 1.3 MB
+    compress=True)
 server = app.server  # Do we need this?
 app.title = f"epiENGAGE Measles Outbreak Simulator v-{version}"
 
@@ -652,15 +656,33 @@ app.layout = dbc.Container([
 app.validation_layout = html.Div([app.layout, PAGE])
 
 
-@callback(Output("page", "children"), Input("url", "search"))
-def create_page(search):
-    """The page, with the settings of a shared link if there are any."""
+def page_for_link(search):
+    """The page, with the settings of a shared link if there are any, and its
+    results when they are already simulated (app_prerender)."""
     values = parse_link(search, county_options, school_options)
     rates = [values.get(i, {}).get("value", default) for i, default in zip(RATE_IDS, PAGE_RATES)]
     values["grid_rates"], values["grid_pending"] = {"data": rates}, {"data": list(rates)}
+    values.update({o2: {"value": rate} for o2, rate in zip(O2_RATE_IDS, rates)})   # Option 2's copies
     if values.get("state_selector"):
         values["lookup_accordion"] = {"active_item": "lookup"}
-    return apply_values(PAGE, values)
+    if link_tab(search) == "details":          # "See how this was calculated" (ui.open_link_tab)
+        values["main_tab"], values["details_tab"] = {"className": "d-none"}, {"className": ""}
+    page = apply_values(PAGE, values)
+    prerender(components_by_id(page), INPUT_CALLBACKS)
+    return page
+
+
+# Callbacks that turn the inputs into the simulation parameters, run before
+# the request is built (app_prerender.page_request)
+INPUT_CALLBACKS = [create_params_from_selectors, check_inputs_validity]
+print(f"Default page: {prepare_default(components_by_id(copy.deepcopy(PAGE)), INPUT_CALLBACKS)} "
+      "saved scenarios loaded")
+DEFAULT_PAGE = page_for_link("")
+
+
+@callback(Output("page", "children"), Input("url", "search"))
+def create_page(search):
+    return DEFAULT_PAGE if not (search or "").lstrip("?") else page_for_link(search)
 
 
 # Interface callbacks that run in the browser (assets/ui_callbacks.js)
@@ -670,11 +692,15 @@ def _ui(name, *args, **kwargs):
 
 _ui("show_tab", [Output("main_tab", "className"), Output("details_tab", "className")],
     Input("tabs", "active_tab"))
+_ui("show_option", [Output("option_1", "className"), Output("option_2", "className")],
+    Input("graph_option", "value"))
 # after graph 1 is drawn with a new comparison rate, run the full grid (manage_comparison_rates)
 _ui("release_grid", Output("grid_release", "data"), Input("g1_add", "style"),
     State("grid_pending", "data"), State("grid_rates", "data"), prevent_initial_call=True)
-_ui("go_to_details", Output("tabs", "active_tab"), Input("see_calculation", "n_clicks"),
-    Input("see_details", "n_clicks"), prevent_initial_call=True)
+_ui("go_to_details", Output("tabs", "active_tab"), Input("see_details", "n_clicks"), prevent_initial_call=True)
+_ui("calculation_link", Output("see_calculation", "href"), Input("share_url", "data"))
+_ui("open_link_tab", Output("tabs", "active_tab", allow_duplicate=True), Input("url", "search"),
+    prevent_initial_call="initial_duplicate")
 _ui("toggle_settings", [Output("settings_body", "className"), Output("edit_school", "children"),
                         Output("edit_school", "aria-expanded")],
     Input("edit_school", "n_clicks"), prevent_initial_call=True)

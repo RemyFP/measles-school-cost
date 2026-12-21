@@ -1,5 +1,6 @@
 """Main tab (app_main_tab), school lookup and shareable link (app_share)."""
 import copy
+from unittest import mock
 
 import dash
 import numpy as np
@@ -89,6 +90,54 @@ def test_second_graph_without_valid_rate_or_responses(summary, req):
     seir = _request("seir_numba")
     out = _g2(mt.build_summary(_results(seir), {}), seir, 85)
     assert "cannot be compared" in out["message"]
+
+
+def test_combined_graph_groups_rates_by_response(summary):
+    """Option 2: one group per response, one row per shown rate with a bar for
+    each outcome, from the grid (no simulation); the school's row highlighted."""
+    rows = {"shown": [True, True, False, False, False], "edited": [False] * 5}
+    out = mt.combined_graph(summary, ["cases", "cost_total"], "grade", rows, [90, 95, None, None, None], {})
+    assert out[("o2_message", "children")] == "" and out[("o2_head_a", "children")] == "Cases"
+    assert [out[(f"o2_row_{g}_0", "className")] for g in SCENARIO_GROUPS_ABM].count("nested-row highlighted") == 1
+    assert out[("o2_row_grade_0", "className")] == "nested-row highlighted"
+    assert out[("o2_row_school_2", "style")] == {} and out[("o2_row_school_3", "style")] == {"display": "none"}
+    assert out[("o2_label_school_2", "children")] == "95%"
+    item = mt.find_item(summary, "grade", 85)
+    assert out[("o2_value_a_grade_0", "children")] == app_text.bar_value(item["mean"]["cases"])
+    assert out[("o2_value_b_grade_0", "children")] == app_text.bar_value(item["mean"]["cost_total"], True)
+    # a rate not simulated yet waits for the grid instead of showing zero
+    out = mt.combined_graph(summary, ["cases", "cost_total"], "none", rows, [90, 71.5, None, None, None], {})
+    assert out[("o2_value_a_class_2", "children")] == "Updating"
+    # an invalid rate: message next to its box, row hidden in the other groups
+    out = mt.combined_graph(summary, ["cases", "cost_total"], "none", rows, [90, 90, None, None, None], {})
+    assert "already shown" in str(out[("o2_value_a_none_2", "children")])
+    assert out[("o2_row_class_2", "style")] == {"display": "none"}
+    assert len(mt.update_combined_graph(summary, "cases", "cost_total", "none", rows, None,
+                                        90, 95, None, None, None)) == len(mt.O2_OUTPUTS)
+
+
+def test_option2_rates_are_graph1_rates(summary, req):
+    """A rate entered, added or removed in Option 2 changes Option 1's too,
+    and its scenarios (every response) are simulated before the grid."""
+    n = len(mt.RATE_SLOTS)
+    rows = {"shown": [True, True, False, False, False], "edited": [False] * 5}
+
+    def manage(trigger, o2_values, values=(90, 95, None, None, None)):
+        args = [0] * n + list(values) + [0] + [0] * n + list(o2_values) + \
+            [rows, list(values), list(values), req, summary, "none"]
+        with mock.patch.object(dash, "ctx", mock.Mock(triggered_id=trigger)):
+            out = mt.manage_comparison_rates(85, 0, *args)
+        return out[:n], out[n:2 * n], out[2 * n], out[2 * n + 3]
+
+    g1, o2, new_rows, quick = manage("o2_rate_2", [90, 72.5, None, None, None])
+    assert g1[1] == 72.5 and o2[1] is dash.no_update and new_rows["edited"][1]
+    assert sorted(quick["items"]) == sorted(mt.summary_key(g, 72.5) for g in SCENARIO_GROUPS_ABM)
+    g1, o2, new_rows, _ = manage("o2_add", [90, 95, None, None, None])
+    assert g1[2] == o2[2] == 97.5 and new_rows["shown"][2]
+    g1, o2, new_rows, _ = manage("o2_remove_1", [90, 95, None, None, None])
+    assert g1[0] is None and o2[0] is None and not new_rows["shown"][0]
+    g1, o2, _, _ = manage("counterfactual_vax_rate_1", [90, 95, None, None, None], (91, 95, None, None, None))
+    assert g1[0] is dash.no_update and o2[0] == 91              # Option 1 -> Option 2
 
 
 def test_curves_graph_has_its_own_rate_and_response(summary, req):
@@ -190,7 +239,7 @@ def test_custom_settings_notice():
 
 def _page(search):
     page = app.create_page(search)
-    return {i: c for i, c in app_share._by_id(page).items()}
+    return {i: c for i, c in app_share.components_by_id(page).items()}
 
 
 def test_link_defaults_match_settings():
@@ -203,16 +252,19 @@ def test_link_defaults_match_settings():
 def test_link_restores_inputs():
     page = _page("?state=Texas&county=Hill&school=Abbott+ISD+(Kindergarten)&school_type=elementary"
                  "&students=300&vaccinated=88&response=grade&g2_rate=75&compare=92,80,60"
+                 "&graphs=2&o2_outcome_b=cases"
                  "&hospitalization_cost=50000&pep_skip_quarantine=0")
     get = lambda i: page[i].value  # noqa: E731
     assert (get("state_selector"), get("county_selector"), get("school_selector")) == \
         ("Texas", "Hill", "Abbott ISD (Kindergarten)")
     assert (get("school_size_selector"), get("vax_rate_selector"), get("g2_rate")) == (300, 88, 75)
+    assert (get("graph_option"), get("o2_outcome_b")) == ("2", "cases")
     # graphs follow the school, and automatic costs its state and type, unless in the link
     assert (get("ts_rate"), get("ts_strategy"), get("g1_strategy")) == (88, "grade", "grade")
     assert get("cost_school_day_value") == 71.64 and get("cost_caregiver_work_loss_prob") == 1.0
     assert get("cost_hospitalization_cost") == 50000 and get("pep_skip_quarantine") == []
     assert [get(i) for i in app_share.RATE_IDS] == [92, 80, 60, None, None]
+    assert [get(i) for i in mt.O2_RATE_IDS] == [92, 80, 60, None, None]      # Option 2's boxes
     assert page["rate_rows"].data["shown"] == [True, True, True, False, False]
     assert page["grid_rates"].data == [92, 80, 60, None, None]  # simulated as soon as the page opens
     assert page["lookup_accordion"].active_item == "lookup"     # the chosen school is visible
@@ -238,3 +290,101 @@ def test_changing_response_keeps_hidden_columns(res):
     second = _run_callback(app.update_cost_results, res, shown[1:], [], "cases", "none", *costs, options,
                            triggered="strategy_selector.value")
     assert shown[0] not in second[6]
+
+
+# Page sent with its results (app_prerender)
+############################################
+
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import app_prerender  # noqa: E402
+
+BUILD_REQUEST_IDS = ["rerun_button", "dashboard_params", "inputs_are_valid", "engine_selector", "abm_structure",
+                     "abm_periods", "abm_isolation", "abm_quarantine", "quarantine_length", "pep_scope",
+                     "pep_uptake", "pep_effectiveness", "pep_skip_quarantine", "n_reps_selector", "grid_rates"]
+
+
+def _js_request(comps) -> dict:
+    """engines.build_request (assets/engine_callbacks.js), run with node on
+    the values of a page."""
+    def value(i):
+        c = comps[i]
+        return c.n_clicks if i == "rerun_button" else c.data if hasattr(c, "data") else c.value
+    args = [value(i) for i in BUILD_REQUEST_IDS] + [comps["engine_config"].data]
+    script = Path(__file__).with_name("assets") / "engine_callbacks.js"
+    code = ("global.window = {}; require(process.argv[1]); const args = JSON.parse(process.argv[2]);"
+            "console.log(JSON.stringify(window.dash_clientside.engines.build_request(...args)));")
+    out = subprocess.run(["node", "-e", code, str(script), json.dumps(args, default=list)],
+                         capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("search", ["", "?students=320&vaccinated=91.27&compare=95,70&quarantine_days=14"
+                                        "&pep_uptake=35&r0=13.5&response=class"])
+def test_python_request_is_the_browser_request(search):
+    page = app.apply_values(app.PAGE, app.parse_link(search, app.county_options, app.school_options))
+    comps = app_share.components_by_id(page)
+    if search:
+        comps["grid_rates"].data = [95, 70, None, None, None]
+    for func in app.INPUT_CALLBACKS:
+        app_prerender.run_callback(comps, func)
+    assert app_prerender.page_request(comps) == _js_request(comps)
+
+
+def test_default_page_has_its_results():
+    comps = _page("")
+    assert comps["prob_outbreak"].children not in (None, "—")
+    assert comps["main_results"].className == "main-results"         # not "Updating"
+    assert comps["scenario_summary"].data["request_id"] == app_prerender.FIRST_REQUEST_ID
+    assert comps["sim_results"].data is None                           # large: not in the page
+    assert comps["spaghetti_plot"].figure.data
+
+
+def test_link_pages_after_the_server_started():
+    """Dash moves its callbacks to the app once the server starts: links
+    still get their results (when cached) or the usual empty page."""
+    client = app.app.server.test_client()
+    client.get("/")
+
+    def page(search):
+        r = client.post("/_dash-update-component", json={
+            "output": "page.children", "outputs": {"id": "page", "property": "children"},
+            "inputs": [{"id": "url", "property": "search", "value": search}], "changedPropIds": ["url.search"]})
+        assert r.status_code == 200
+        return r.get_json()["response"]["page"]["children"]
+
+    cached = json.dumps(page("?response=grade"))      # same simulations as the default page
+    assert '"main-results"' in cached and '"86%"' not in cached
+    assert '"main-results"' not in json.dumps(page("?students=321"))
+
+
+def test_saved_scenarios_need_the_same_model(tmp_path, monkeypatch):
+    path = tmp_path / "saved.pkl"
+    args = ("abm_numba", {**msp.DEFAULT_MSP_PARAMS, "population": [80]}, [80.0], {}, 5, 0, 3)
+    model_engines.run_server_engine(*args)
+    model_engines.save_scenarios(path, *args)
+    with model_engines._cache_lock:
+        model_engines._cache.clear()
+    assert not model_engines.is_cached(*args)
+    assert model_engines.load_scenarios(path) == 5 and model_engines.is_cached(*args)
+    with model_engines._cache_lock:
+        model_engines._cache.clear()
+    monkeypatch.setattr(model_engines, "model_fingerprint", lambda: "other model code")
+    assert model_engines.load_scenarios(path) == 0 and not model_engines.is_cached(*args)
+    assert model_engines.load_scenarios(tmp_path / "missing.pkl") == 0
+
+
+def test_calculation_link_opens_the_details_tab():
+    """"See how this was calculated" opens ?...&tab=details#calculation in a new tab."""
+    assert app_share.link_tab("?students=300&tab=details") == "details"
+    assert app_share.link_tab("?tab=other") == app_share.link_tab("") == "main"
+    comps = _page("?students=300&tab=details")
+    assert (comps["main_tab"].className, comps["details_tab"].className) == ("d-none", "")
+    assert comps["school_size_selector"].value == 300
+    link = comps["see_calculation"]
+    assert link.target == "_blank" and link.href.endswith("tab=details#calculation")
+    assert _page("")["details_tab"].className == "d-none"

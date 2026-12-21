@@ -47,7 +47,8 @@ from randomgen import PCG64
 import measles_efficiency
 import measles_single_population as msp
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "abm"))
+_ABM_DIR = Path(__file__).resolve().parents[1] / "abm"
+sys.path.insert(0, str(_ABM_DIR))
 import numba  # noqa: E402
 from measles_abm import run_abm  # noqa: E402
 from seir_numba import seir_simulate  # noqa: E402
@@ -322,15 +323,88 @@ def group_settings(settings: dict | None, group: str | None) -> dict | None:
     return {**{k: v for k, v in settings.items() if k not in PEP_SETTING_KEYS}, "quarantine": group}
 
 
+def _cache_key(engine: str, params_dict: Mapping, rate: float, st: dict | None, n_reps: int,
+               n_curves: int, seed: int, rerun: int = 0) -> list:
+    key_params = {k: v for k, v in params_dict.items() if k not in NOT_IN_CACHE_KEY}
+    return [engine, key_params, st, float(rate), n_reps, n_curves, seed, rerun]
+
+
 def _simulate(engine: str, params_dict: Mapping, rate: float, st: dict | None, n_reps: int,
               n_curves: int, seed: int, rerun: int = 0, use_cache: bool = True):
     """(result of _run_scenario, whether it came from the cache)."""
     compute = lambda: _run_scenario(engine, params_dict, rate, st, n_reps, n_curves, seed)  # noqa: E731
     if not use_cache:
         return compute(), False
-    key_params = {k: v for k, v in params_dict.items() if k not in NOT_IN_CACHE_KEY}
-    return _cached_scenario([engine, key_params, st, float(rate), n_reps, n_curves, seed, rerun],
+    return _cached_scenario(_cache_key(engine, params_dict, rate, st, n_reps, n_curves, seed, rerun),
                             compute)
+
+
+def _request_keys(engine: str, params_dict: Mapping, vax_rates_pct: list[float], abm_settings: dict,
+                  n_reps: int, n_curves: int, seed: int, rerun: int = 0) -> list[str]:
+    """Cache keys of the scenarios run_server_engine simulates for these arguments."""
+    model = ENGINES[engine][1]
+    settings = {**ABM_SETTINGS_DEFAULT, **abm_settings} if model == "abm" else None
+    return [json.dumps(_cache_key(engine, params_dict, run["rate"], run["settings"], n_reps, n_curves,
+                                  seed, rerun), sort_keys=True, default=str)
+            for run in scenario_runs(model, vax_rates_pct, settings)]
+
+
+def is_cached(engine: str, *args, **kwargs) -> bool:
+    """Whether run_server_engine(engine, *args) would only read the cache."""
+    if engine not in SERVER_ENGINES:
+        return False
+    keys = _request_keys(engine, *args, **kwargs)
+    with _cache_lock:
+        return all(k in _cache for k in keys)
+
+
+# Saved results (see app_prerender.py): the default page's scenarios are
+# simulated once (when the Docker image is built) and read by every worker,
+# instead of being simulated again in each one. The file is only used with the
+# model code it was made with.
+_MODEL_FILES = [Path(__file__).with_name("model_engines.py"), Path(__file__).with_name("measles_efficiency.py"),
+                Path(__file__).with_name("measles_single_population.py"),
+                _ABM_DIR / "measles_abm.py", _ABM_DIR / "seir_numba.py"]
+
+
+def model_fingerprint() -> str:
+    import hashlib
+    h = hashlib.sha256(f"{np.__version__} {numba.__version__}".encode())
+    for f in _MODEL_FILES:
+        if f.exists():
+            h.update(f.name.encode() + f.read_bytes())
+    return h.hexdigest()
+
+
+def save_scenarios(path: Path, engine: str, *args, **kwargs) -> None:
+    """Saves the cached scenarios of one run_server_engine call."""
+    import pickle
+    keys = _request_keys(engine, *args, **kwargs)
+    with _cache_lock:
+        items = {k: _cache[k] for k in keys if k in _cache}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(pickle.dumps({"fingerprint": model_fingerprint(), "items": items}))
+    tmp.replace(path)
+
+
+def load_scenarios(path: Path) -> int:
+    """Puts saved scenarios in the cache: number loaded (0 if the file is
+    missing, unreadable or made with other model code)."""
+    import pickle
+    try:
+        saved = pickle.loads(path.read_bytes())
+    except (OSError, pickle.UnpicklingError, EOFError, AttributeError, ValueError):
+        return 0
+    if not isinstance(saved, dict) or saved.get("fingerprint") != model_fingerprint():
+        return 0
+    with _cache_lock:
+        for k, v in saved["items"].items():
+            _cache[k] = v
+            _cache.move_to_end(k)
+        while len(_cache) > SCENARIO_CACHE_SIZE:
+            _cache.popitem(last=False)
+    return len(saved["items"])
 
 
 def _scenario_dict(r: dict, group: str | None, rate_index: int | None, st: dict | None) -> dict:

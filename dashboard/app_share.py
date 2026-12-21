@@ -61,6 +61,9 @@ FIELDS = {
     "g1_response": ("g1_strategy", choice(STRATEGIES)),
     "g2_outcome": ("g2_outcome", choice(OUTCOMES)),
     "g2_rate": ("g2_rate", _pct),
+    "graphs": ("graph_option", choice(["1", "2"])),
+    "o2_outcome_a": ("o2_outcome_a", choice(OUTCOMES)),
+    "o2_outcome_b": ("o2_outcome_b", choice(OUTCOMES)),
     "curves_rate": ("ts_rate", _pct),
     "curves_response": ("ts_strategy", choice(STRATEGIES)),
     "explore_rate": ("explorer_rate", _pct),
@@ -109,13 +112,13 @@ def _walk(component):
             yield from _walk(child)
 
 
-def _by_id(page) -> dict:
+def components_by_id(page) -> dict:
     return {c.id: c for c in _walk(page) if isinstance(getattr(c, "id", None), str)}
 
 
 def share_config(page) -> dict:
     """For build_link: query keys in the order of link_ids(), with defaults."""
-    comps = _by_id(page)
+    comps = components_by_id(page)
     keys = list(LOOKUP) + list(FIELDS)
     ids = list(LOOKUP.values()) + [i for i, _ in FIELDS.values()]
     return {"keys": keys, "defaults": [getattr(comps[i], "value", None) for i in ids],
@@ -185,10 +188,16 @@ def parse_link(search: str | None, county_options, school_options) -> dict:
     return out
 
 
+def link_tab(search: str | None) -> str:
+    """Tab a link opens on: "details" or "main" (the default)."""
+    tab = parse_qs((search or "").lstrip("?")[:8000]).get("tab", ["main"])[0]
+    return tab if tab in ("main", "details") else "main"
+
+
 def apply_values(page, values: dict):
     """Copy of the page with these component properties."""
     page = copy.deepcopy(page)
-    comps = _by_id(page)
+    comps = components_by_id(page)
     for component_id, props in values.items():
         for prop, value in props.items():
             setattr(comps[component_id], prop, value)

@@ -26,12 +26,44 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       return [tab === "details" ? "d-none" : "", tab === "details" ? "" : "d-none"];
     },
 
-    // Links of the main tab to the details tab
-    go_to_details: function (nCalculation, nDetails) {
-      const id = window.dash_clientside.callback_context.triggered_id;
-      if (!(nCalculation || nDetails)) return window.dash_clientside.no_update;
-      const target = id === "see_calculation" ? "calculation" : "details_top";
-      setTimeout(() => document.getElementById(target).scrollIntoView({ behavior: "smooth" }), 300);
+    // Main tab: the two layouts of the comparison graphs (Option 1 / Option 2)
+    show_option: function (option) {
+      return [option === "2" ? "graph-option d-none" : "graph-option",
+              option === "2" ? "graph-option" : "graph-option d-none"];
+    },
+
+    // "Details & assumptions" link of the main tab: details tab, at its top
+    go_to_details: function (nDetails) {
+      if (!nDetails) return window.dash_clientside.no_update;
+      setTimeout(() => document.getElementById("details_top").scrollIntoView({ behavior: "smooth" }), 300);
+      return "details";
+    },
+
+    // "See how this was calculated": the page's share link, opened in a new
+    // tab on the details tab at the calculation (see open_link_tab)
+    calculation_link: function (url) {
+      if (!url) return window.dash_clientside.no_update;
+      return url + (url.includes("?") && !url.endsWith("?") ? "&" : "") + "tab=details#calculation";
+    },
+
+    // Page opened with ?tab=details (and #section): that tab, scrolled to the section
+    open_link_tab: function (search) {
+      const tab = new URLSearchParams(search || "").get("tab");
+      if (tab !== "details") return window.dash_clientside.no_update;
+      const target = window.location.hash.slice(1);
+      if (target) {
+        let tries = 0;
+        const scroll = () => {
+          const el = document.getElementById(target);
+          if (el && el.offsetParent !== null) {
+            el.scrollIntoView();
+            // graphs drawn above it can move it: once more, unless the reader has scrolled
+            const y = window.scrollY;
+            setTimeout(() => { if (window.scrollY === y) el.scrollIntoView(); }, 1500);
+          } else if (tries++ < 50) setTimeout(scroll, 100);
+        };
+        setTimeout(scroll, 100);
+      }
       return "details";
     },
 

@@ -162,8 +162,11 @@ def table_section():
         html.P(id="table_caption", className="caption"),
         html.Div(id="summary_table"),
         html.P(["Two students missing one day each count as two school days. ",
-                html.Button("See how this was calculated", id="see_calculation",
-                            className="link-button", n_clicks=0)], className="caption"),
+                # new browser tab with the same settings (href: ui.calculation_link), so that
+                # this page keeps its position
+                html.A("See how this was calculated", id="see_calculation", href="?tab=details#calculation",
+                       target="_blank", rel="noopener", className="link-button",
+                       title="Opens in a new tab")], className="caption"),
     ])
 
 
@@ -217,6 +220,80 @@ def strategies_graph_section():
     ], className="avoid-break")
 
 
+GRAPH_OPTIONS = {"1": "Option 1", "2": "Option 2"}
+GRAPH_OPTIONS_INTRO = "Two ways of showing the comparisons, for feedback:"
+
+
+O2_RATE_IDS = [f"o2_rate_{k}" for k in RATE_SLOTS]   # Option 2's copies of the comparison rates
+O2_FIRST = SCENARIO_GROUPS_ABM[0]                   # response whose rates can be edited in Option 2
+O2_ROWS = [0] + RATE_SLOTS                          # 0: the school's rate
+
+
+def _o2_cell(side, g, k):
+    return html.Div([html.Div(html.Div(id=f"o2_bar_{side}_{g}_{k}", className="bar", style={"width": "0%"}),
+                              className="bar-track", **{"aria-hidden": "true"}),
+                     html.Div(id=f"o2_value_{side}_{g}_{k}", className="bar-value")], className="nested-cell")
+
+
+def _o2_label(g, k):
+    if k == 0 or g != O2_FIRST:
+        return html.Div(id=f"o2_label_{g}_{k}", className="nested-rate")
+    inp = comparison_rate_inputs[k - 1]
+    return html.Div([
+        html.Span([_label("Comparison vaccination rate (%)",
+                          dcc.Input(id=f"o2_rate_{k}", type="number", value=inp.value, min=0, max=100,
+                                    step="any", debounce=RATE_TYPING_PAUSE, className="rate-input")), "%"],
+                  className="text-nowrap"),
+        html.Button("×", id=f"o2_remove_{k}", className="remove-rate", n_clicks=0, title="Remove this rate",
+                    **{"aria-label": "Remove this vaccination rate"})], className="nested-rate")
+
+
+def _o2_block(g):
+    rows = [html.Div(id=f"o2_group_{g}", className="nested-group")]
+    for k in O2_ROWS:
+        rows.append(html.Div([_o2_label(g, k), _o2_cell("a", g, k), _o2_cell("b", g, k)],
+                             id=f"o2_row_{g}_{k}", className="nested-row"))
+    if g == O2_FIRST:
+        rows.append(html.Div(html.Button("+ Add a vaccination rate", id="o2_add", className="link-button",
+                                         n_clicks=0), id="o2_add_row", className="nested-add"))
+    return html.Div(rows, id=f"o2_block_{g}", className="nested-block")
+
+
+def combined_graph_section():
+    """Option 2: two outcomes side by side, bars grouped by outbreak response,
+    one bar per vaccination rate (the school's and the comparison rates). The
+    comparison rates are edited in the first response's rows; they are the
+    same as Option 1's (manage_comparison_rates keeps both in step)."""
+    return html.Section([
+        html.H2(["Average ", select("o2_outcome_a", "total_school_days_missed", OUTCOMES, "First outcome"),
+                 " and average ", select("o2_outcome_b", "cost_total", OUTCOMES, "Second outcome"),
+                 " by outbreak response and vaccination rate"], className="graph-title"),
+        html.Div([html.Div("Outbreak response, then vaccination rate", className="nested-head nested-axis"),
+                  html.Div(id="o2_head_a", className="nested-head"),
+                  html.Div(id="o2_head_b", className="nested-head"),
+                  *[_o2_block(g) for g in SCENARIO_GROUPS_ABM]], className="nested-bars"),
+        html.P(id="o2_message", className="field-message"),
+        html.P(f"Change the vaccination rates in the first group ({STRATEGIES[O2_FIRST].lower()}): the "
+               "other groups follow. They are the same rates as in Option 1.", className="caption"),
+        html.P("Quarantine can greatly reduce cases, but it also keeps healthy students home. In every "
+               "option, including no intervention, sick students stay home.", className="caption"),
+    ], className="avoid-break")
+
+
+def graph_options_section():
+    """The comparison graphs in two layouts (subtabs), to collect feedback."""
+    return html.Section([
+        html.Div([html.Span(GRAPH_OPTIONS_INTRO, className="option-intro"),
+                  dbc.RadioItems(id="graph_option", value="1", inline=True, className="option-tabs",
+                                 options=[{"label": v, "value": k} for k, v in GRAPH_OPTIONS.items()],
+                                 inputClassName="btn-check", labelClassName="option-tab",
+                                 labelCheckedClassName="active")],
+                 className="option-switch no-print"),
+        html.Div([rates_graph_section(), strategies_graph_section()], id="option_1", className="graph-option"),
+        html.Div(combined_graph_section(), id="option_2", className="graph-option d-none"),
+    ], className="graph-options")
+
+
 def curves_section():
     return html.Section([
         html.H2(["How outbreaks could unfold at a vaccination rate of ",
@@ -259,7 +336,7 @@ def main_results():
     return html.Div([
         html.Div("Updating", className="updating-label", role="status"),
         html.H1("What a measles outbreak could mean for your school", className="print-only"),
-        headline_section(), table_section(), rates_graph_section(), strategies_graph_section(),
+        headline_section(), table_section(), graph_options_section(),
         curves_section(), notes_section()], id="main_results")
 
 
@@ -348,32 +425,49 @@ def next_rates(trigger: str | None, current, values: list, rows: dict) -> tuple[
     return values, {"shown": shown, "edited": edited}
 
 
-def quick_items(trigger, values: list, rows: dict, req, summary, strategy) -> dict:
-    """Graph 1 scenario of a comparison rate the user just added or entered,
-    simulated alone so the graph updates before the full grid (all responses,
-    for the details tab) is run. {summary key: item}, or {} if not needed."""
+def quick_items(trigger, values: list, rows: dict, req, summary, strategies: list[str]) -> dict:
+    """Scenarios of a comparison rate the user just added or entered, for the
+    graph it was entered in (graph 1: its response; Option 2: every response),
+    simulated alone so the graph updates before the full grid (with the
+    details tab) is run. {summary key: item}, or {} if not needed."""
     if not (trigger == "g1_add" or trigger in RATE_INPUT_IDS):
         return {}
     if not (req and req.get("valid") and not req.get("is_browser") and summary and summary.get("valid")):
         return {}
-    group = strategy if summary["responses_modelled"] else None
+    if not summary["responses_modelled"]:
+        strategies = strategies[:1]
     rates = [v for v, s in zip(values, rows["shown"]) if s]
     out = {}
     for rate, _ in rate_row_states(summary["current_rate"], rates, [True] * len(rates)):
-        if rate is not None and find_item(summary, strategy, rate) is None:
-            out[summary_key(group, rate)] = scenario_item(
-                simulate_request_scenario(req, group, rate), summary["I0"], summary["threshold"],
-                summary["cost_params"])
+        for strategy in strategies:
+            group = strategy if summary["responses_modelled"] else None
+            if rate is not None and find_item(summary, strategy, rate) is None:
+                out[summary_key(group, rate)] = scenario_item(
+                    simulate_request_scenario(req, group, rate), summary["I0"], summary["threshold"],
+                    summary["cost_params"])
     return out
 
 
+def as_graph1_trigger(trigger):
+    """Option 2's rate controls do what graph 1's do."""
+    if trigger == "o2_add":
+        return "g1_add"
+    if trigger and trigger.startswith("o2_remove_"):
+        return "g1_remove_" + trigger.rsplit("_", 1)[1]
+    if trigger in O2_RATE_IDS:
+        return RATE_INPUT_IDS[O2_RATE_IDS.index(trigger)]
+    return trigger
+
+
 @callback(
-    [Output(i, "value") for i in RATE_INPUT_IDS] +
+    [Output(i, "value") for i in RATE_INPUT_IDS + O2_RATE_IDS] +
     [Output("rate_rows", "data"), Output("grid_rates", "data"), Output("grid_pending", "data"),
      Output("g1_quick", "data")],
     [Input("vax_rate_selector", "value"), Input("g1_add", "n_clicks")] +
     [Input(f"g1_remove_{k}", "n_clicks") for k in RATE_SLOTS] +
     [Input(i, "value") for i in RATE_INPUT_IDS] +
+    [Input("o2_add", "n_clicks")] + [Input(f"o2_remove_{k}", "n_clicks") for k in RATE_SLOTS] +
+    [Input(i, "value") for i in O2_RATE_IDS] +
     [State("rate_rows", "data"), State("grid_rates", "data"), State("grid_pending", "data"),
      State("sim_request", "data"), State("scenario_summary", "data"), State("g1_strategy", "value")],
     prevent_initial_call=True)
@@ -388,13 +482,22 @@ def manage_comparison_rates(current, n_add, *args):
     grid_rates once graph 1 is drawn (ui.release_grid). Setting grid_rates
     here would make Dash hold graph 1 until the whole grid is done."""
     n = len(RATE_SLOTS)
-    values = args[n:2 * n]
-    rows, grid, pending, req, summary, strategy = args[2 * n:]
-    trigger = dash.ctx.triggered_id
+    values = list(args[n:2 * n])
+    o2_values = list(args[3 * n + 1:4 * n + 1])
+    rows, grid, pending, req, summary, strategy = args[4 * n + 1:]
+    raw = dash.ctx.triggered_id
+    trigger = as_graph1_trigger(raw)
+    if raw in O2_RATE_IDS:                  # rate entered in Option 2
+        k = O2_RATE_IDS.index(raw)
+        values[k] = o2_values[k]
     new_values, new_rows = next_rates(trigger, current, values, rows)
-    quick = quick_items(trigger, new_values, new_rows, req, summary, strategy)
+    strategies = SCENARIO_GROUPS_ABM if raw is not None and raw.startswith("o2_") else [strategy]
+    quick = quick_items(trigger, new_values, new_rows, req, summary, strategies)
     new_grid = [v if s else None for v, s in zip(new_values, new_rows["shown"])]
-    return [v if v != old else dash.no_update for v, old in zip(new_values, values)] + \
+    g1_values = list(args[n:2 * n])
+    # each set of boxes only gets the values that differ (not the box being typed in)
+    return [v if v != old else dash.no_update for v, old in zip(new_values, g1_values)] + \
+        [v if v != old else dash.no_update for v, old in zip(new_values, o2_values)] + \
         [new_rows, new_grid if trigger == "vax_rate_selector" and new_grid != grid else dash.no_update,
          new_grid if new_grid != pending else dash.no_update,
          {"request_id": (summary or {}).get("request_id"), "items": quick} if quick else dash.no_update]
@@ -456,6 +559,83 @@ def update_rates_graph(summary, outcome, strategy, school_strategy, rows, quick,
              bar_value(m, money) if m is not None else "Updating" if r is not None else ""
              for (r, msg), m in zip(states, means)]
     return [rate_text(current), *tag, add_style, *row_styles, *bar_widths(means), *texts]
+
+
+def _o2_outputs() -> list[tuple[str, str]]:
+    out = [("o2_head_a", "children"), ("o2_head_b", "children"), ("o2_message", "children"),
+           ("o2_add_row", "style")]
+    for g in SCENARIO_GROUPS_ABM:
+        out += [(f"o2_group_{g}", "children"), (f"o2_block_{g}", "style"), (f"o2_row_{g}_0", "className")]
+        for k in O2_ROWS:
+            if k:
+                out.append((f"o2_row_{g}_{k}", "style"))
+            if k == 0 or g != O2_FIRST:
+                out.append((f"o2_label_{g}_{k}", "children"))
+            out += [(f"o2_{part}_{side}_{g}_{k}", prop) for part, prop in (("bar", "style"), ("value", "children"))
+                    for side in "ab"]
+    return out
+
+
+O2_OUTPUTS = _o2_outputs()
+
+
+def combined_graph(summary, outcomes: list[str], school_strategy: str, rows: dict, values: list,
+                   extra: dict) -> dict:
+    """{(id, property): value} of Option 2. Bars are scaled per outcome."""
+    shown = rows["shown"]
+    out = {key: "" for key in O2_OUTPUTS}
+    out.update({(f"o2_row_{g}_{k}", "style"): {} if shown[k - 1] else {"display": "none"}
+                for g in SCENARIO_GROUPS_ABM for k in RATE_SLOTS})
+    out[("o2_add_row", "style")] = {"display": "none"} if all(shown) else {}
+    out[("o2_head_a", "children")], out[("o2_head_b", "children")] = (capitalize(OUTCOMES[o]) for o in outcomes)
+    valid = bool(summary and summary["valid"])
+    modelled = valid and summary["responses_modelled"]
+    current = summary["current_rate"] if valid else None
+    pep_q = summary.get("pep_quarantine") if valid else None
+    states = [(current, "")] + (rate_row_states(current, values, shown) if valid else [(None, "")] * len(RATE_SLOTS))
+    cells = {}
+    for g in SCENARIO_GROUPS_ABM:
+        hidden = valid and not modelled and g != O2_FIRST
+        out[(f"o2_block_{g}", "style")] = {"display": "none"} if hidden else {}
+        out[(f"o2_group_{g}", "children")] = strategy_label(g if modelled or not valid else None, pep_q)
+        own = g == school_strategy or (valid and not modelled)
+        out[(f"o2_row_{g}_0", "className")] = "nested-row highlighted" if own else "nested-row"
+        out[(f"o2_label_{g}_0", "children")] = [html.B(rate_text(current) if valid else "—"),
+                                                 html.Span(" Your school", className="your-school") if own else ""]
+        for k, (r, msg) in zip(O2_ROWS, states):
+            if k and g != O2_FIRST:
+                out[(f"o2_label_{g}_{k}", "children")] = rate_text(r) if r is not None else ""
+                if r is None and shown[k - 1]:          # invalid rate: only its box (first group) is shown
+                    out[(f"o2_row_{g}_{k}", "style")] = {"display": "none"}
+            item = None
+            if valid and r is not None:
+                item = find_item(summary, g, r) or extra.get(summary_key(g if modelled else None, r))
+            cells[(g, k)] = (item, r, msg)
+    for side, o in zip("ab", outcomes):
+        keys = list(cells)
+        means = [cells[key][0]["mean"][o] if cells[key][0] else None for key in keys]
+        for (g, k), m, w in zip(keys, means, bar_widths(means)):
+            item, r, msg = cells[(g, k)]
+            out[(f"o2_bar_{side}_{g}_{k}", "style")] = w
+            out[(f"o2_value_{side}_{g}_{k}", "children")] = (
+                html.Span(msg, className="field-message") if msg and side == "a" else
+                bar_value(m, o in MONEY_OUTCOMES) if m is not None else
+                "Updating" if r is not None and valid else "" if msg or not valid and k else "—")
+    if valid and not modelled:
+        out[("o2_message", "children")] = \
+            "The selected model does not simulate outbreak responses, so they cannot be compared."
+    return out
+
+
+@callback(
+    [Output(i, p) for i, p in O2_OUTPUTS],
+    [Input("scenario_summary", "data"), Input("o2_outcome_a", "value"), Input("o2_outcome_b", "value"),
+     Input("strategy_selector", "value"), Input("rate_rows", "data"), Input("g1_quick", "data")] +
+    [Input(i, "value") for i in RATE_INPUT_IDS])
+def update_combined_graph(summary, outcome_a, outcome_b, school_strategy, rows, quick, *values):
+    extra = quick["items"] if summary and quick and quick["request_id"] == summary.get("request_id") else {}
+    out = combined_graph(summary, [outcome_a, outcome_b], school_strategy, rows, list(values), extra)
+    return [out[key] for key in O2_OUTPUTS]
 
 
 # Graphs with their own vaccination rate and response

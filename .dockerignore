@@ -9,3 +9,4 @@ paper_refs
 vax_data_raw
 *.pdf
 !dashboard/assets/*.pdf
+dashboard/precomputed
