@@ -118,7 +118,7 @@ function runSEIR(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
   const N = p.population | 0, I0 = p.I0 | 0, dt = p.time_step_days;
   const nSteps = 1 + Math.floor(p.sim_duration_days / dt), stepsPerDay = Math.round(1 / dt);
   const nDays = Math.floor(p.sim_duration_days) + 1;
-  const sVax0 = Math.min(Math.floor(N * p.vax_prop), N - I0);
+  const sVax0 = Math.min(Math.floor(N * p.vax_prop + 1e-9), N - I0);
   const beta = p.R0 / p.infectious_period, rv = p.relative_infectiousness_vaccinated;
   const ve = p.vaccine_efficacy, eOut = dt / p.incubation_period, iOut = dt / p.infectious_period;
   const out = {
@@ -201,7 +201,7 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
   const p = { ...DEFAULTS, ...params };
   const N = p.population | 0, dt = p.time_step_days;
   const stepsPerDay = Math.round(1 / dt), nSteps = 1 + Math.floor(p.sim_duration_days / dt);
-  const I0 = p.I0 | 0, nVax = Math.min(Math.floor(N * p.vax_prop), N - I0);
+  const I0 = p.I0 | 0, nVax = Math.min(Math.floor(N * p.vax_prop + 1e-9), N - I0);
   const sch = buildSchool(N, p.n_grades, p.class_size);
   const { classId, gradeId, nClass, nGrade, classGrade, startC, startG, orderC, orderG, nClasses } = sch;
   const wsum = p.mixing_weights[0] + p.mixing_weights[1] + p.mixing_weights[2];
@@ -333,6 +333,9 @@ function runABM(params, nReps, seed = 12345, repStart = 0, nCurveReps = 0) {
         } else {
           if (!isolated[a] && step >= detectAt[a]) {
             isolated[a] = 1; nDet++;
+            // in quarantine: home sick from now on, so the rest of the
+            // quarantine is not counted (illness days are)
+            if (qUntil[a] > step) qDays -= (qUntil[a] - step) * dt;
             if (firstDet < 0) firstDet = step * dt;
             lastDet = step * dt;
             if (pep) {

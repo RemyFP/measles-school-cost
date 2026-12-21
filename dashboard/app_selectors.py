@@ -149,13 +149,13 @@ latent_period_selector = dcc.Slider(
 infectious_period_selector = dcc.Slider(
     id='infectious_period_selector',
     min=4,
-    max=9,
+    max=8,
     step=0.1,
     value=SELECTOR_DEFAULTS["infectious_period"],
     included=False,
     marks={4: {'label': '4', 'style': {**BASE_FONT_STYLE}},
            5: {'label': '5', 'style': {**BASE_FONT_STYLE, 'fontWeight': 'bold'}},
-           9: {'label': '9', 'style': {**BASE_FONT_STYLE}}
+           8: {'label': '8', 'style': {**BASE_FONT_STYLE}}
            },
     tooltip={**SELECTOR_TOOLTIP_STYLE},
 )

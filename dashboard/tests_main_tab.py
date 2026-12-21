@@ -324,7 +324,8 @@ def _js_request(comps) -> dict:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 @pytest.mark.parametrize("search", ["", "?students=320&vaccinated=91.27&compare=95,70&quarantine_days=14"
-                                        "&pep_uptake=35&r0=13.5&response=class"])
+                                        "&pep_uptake=35&r0=13.5&response=class",
+                                    "?students=100&vaccinated=90&compare=100,95"])
 def test_python_request_is_the_browser_request(search):
     page = app.apply_values(app.PAGE, app.parse_link(search, app.county_options, app.school_options))
     comps = app_share.components_by_id(page)
@@ -388,3 +389,47 @@ def test_calculation_link_opens_the_details_tab():
     link = comps["see_calculation"]
     assert link.target == "_blank" and link.href.endswith("tab=details#calculation")
     assert _page("")["details_tab"].className == "d-none"
+
+
+def test_rates_that_leave_no_unvaccinated_student_are_rejected():
+    from app_text import vaccinated_count, rate_too_high
+    assert vaccinated_count(100, 29) == 29 and vaccinated_count(10, 90) == 9
+    assert vaccinated_count(500, 99.9) == 499
+    assert rate_too_high(100, 500, 1) and not rate_too_high(99.8, 500, 1)
+    assert rate_too_high(98, 100, 3) and not rate_too_high(97, 100, 3)
+    states = mt.rate_row_states(85, [100, 95], [True, True], 500, 1)
+    assert states[0][0] is None and states[0][1].startswith("Too high")
+    assert states[1] == (95, "")
+
+
+def test_details_tab_rebuilds_only_what_changed():
+    from tests_callbacks import _run_callback, _sim_results
+    res = _sim_results("abm_numba")
+    costs = [None] * len(app.COST_INPUT_IDS)
+    no = dash.no_update
+    # not opened yet: nothing is computed
+    with pytest.raises(dash.exceptions.PreventUpdate):
+        _run_callback(app.update_details_results, None, None, None, "cases", res, "none", *costs, None,
+                      triggered="cost_cols_shown.value")
+    first = _run_callback(app.update_details_results, {"n": 1, "reset": True}, None, None, "cases", res,
+                          "none", *costs, None, triggered="details_trigger.data")
+    assert all(x is not no for x in first)
+    shown, options = first[6], first[5]
+    table = _run_callback(app.update_details_results, {"n": 1, "reset": True}, shown[1:], [], "cases", res,
+                          "none", *costs, options, triggered="cost_cols_shown.value")
+    assert table[0] is not no and list(table[2:5]) == [no, no, no] and table[6] is no
+    outcome = _run_callback(app.update_details_results, {"n": 1, "reset": True}, shown[1:], [], "cost_total",
+                            res, "none", *costs, options, triggered="outcome_selector.value")
+    assert outcome[4] is not no and [x for i, x in enumerate(outcome) if i != 4] == [no] * 8
+    # new results keep the columns the user hid
+    again = _run_callback(app.update_details_results, {"n": 2, "reset": True}, shown[1:], [], "cases", res,
+                          "none", *costs, options, triggered="details_trigger.data")
+    assert shown[0] not in again[6]
+
+
+def test_results_sent_to_the_browser_leave_out_the_curves():
+    from app_engines import browser_results, NOT_SENT_TO_BROWSER
+    from tests_callbacks import _sim_results
+    out = browser_results(_sim_results("abm_numba"))
+    assert all(k not in s for s in out["scenarios"] for k in NOT_SENT_TO_BROWSER)
+    assert all("new_unvax" in s and "quarantine_days" in s for s in out["scenarios"])

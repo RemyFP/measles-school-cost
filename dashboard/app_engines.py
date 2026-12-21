@@ -18,7 +18,7 @@ import dash_bootstrap_components as dbc
 from app_styles import BASE_FONT_FAMILY_STR, BASE_FONT_STYLE, SELECTOR_NOTE_STYLE, \
     SELECTOR_LABEL_STYLE
 from app_selectors import COST_DROPDOWN_STYLE, COST_DROPDOWN_CLASS
-from model_engines import ENGINES, DEFAULT_ENGINE, ABM_STRUCTURES, ABM_PERIODS, \
+from model_engines import ENGINES, DEFAULT_ENGINE, ABM_STRUCTURES, ABM_PERIODS, R0_DAYS, \
     ABM_SCHOOL_BETA_MULTIPLIER, ABM_QUARANTINE, ABM_SETTINGS_DEFAULT, SCENARIO_GROUPS_ABM, \
     run_server_engine
 from app_text import capitalize, strategy_label
@@ -43,6 +43,7 @@ def engine_config(seed: int) -> dict:
         "abm_structures": ABM_STRUCTURES,
         "abm_periods": ABM_PERIODS,
         "abm_school_beta": ABM_SCHOOL_BETA_MULTIPLIER,
+        "r0_days": R0_DAYS,
         "abm_quarantine": ABM_QUARANTINE,
         "abm_settings_default": ABM_SETTINGS_DEFAULT,
         "scenario_groups": SCENARIO_GROUPS_ABM,
@@ -54,6 +55,11 @@ def engine_stores(seed: int) -> list:
         dcc.Store(id="engine_config", data=engine_config(seed)),
         dcc.Store(id="sim_request", data=None),
         dcc.Store(id="sim_results", data=None),
+        # small copies made in the browser, so that server callbacks that need
+        # little do not upload the results (ui.timing_info, ui.details_gate)
+        dcc.Store(id="sim_timing", data=None),
+        dcc.Store(id="details_trigger", data=None), dcc.Store(id="details_gate"),
+        dcc.Store(id="explorer_trigger", data=None), dcc.Store(id="explorer_gate"),
         dcc.Store(id="scenario_summary", data=None),
     ]
 
@@ -217,6 +223,19 @@ clientside_callback(
 )
 
 
+# Scenario fields the browser and the callbacks that receive the results do
+# not use: the outbreak curves are drawn from the server's scenario cache
+# (simulate_request_scenario). Leaving them out halves the results sent to
+# the browser, and sent back by the callbacks that use them.
+NOT_SENT_TO_BROWSER = ("curves", "curves_are_ma7", "curve_new_total", "first_detect_day",
+                       "last_detect_day")
+
+
+def browser_results(result: dict) -> dict:
+    return {**result, "scenarios": [{k: v for k, v in s.items() if k not in NOT_SENT_TO_BROWSER}
+                                    for s in result["scenarios"]]}
+
+
 @callback(Output("sim_results", "data"), Input("sim_request", "data"))
 def run_server_simulations(req):
     if req is None or (req["valid"] and req["is_browser"]):
@@ -226,6 +245,7 @@ def run_server_simulations(req):
     p = req["params"]
     result = run_server_engine(req["engine"], p, req["vax_rates_pct"], req["abm_settings"],
                                req["n_reps"], req["n_curves"], req["seed"], rerun=req.get("rerun", 0))
+    result = browser_results(result)
     result.update(valid=True, request_id=req.get("request_id"), I0=p["I0"][0], threshold=int(p["threshold_values"][0]),
                   population=int(p["population"][0]),
                   quarantine_scope=req["abm_settings"]["quarantine"])
@@ -249,7 +269,11 @@ def school_scenario(scenarios: list[dict], strategy: str | None) -> dict:
     return next((s for s in current if s.get("group") == strategy), current[0])
 
 
-@callback(Output("timing_summary", "children"), Input("sim_results", "data"))
+clientside_callback(ClientsideFunction(namespace="ui", function_name="timing_info"),
+                    Output("sim_timing", "data"), Input("sim_results", "data"))
+
+
+@callback(Output("timing_summary", "children"), Input("sim_timing", "data"))
 def display_timing(res):
     if not res or not res.get("valid"):
         return ""

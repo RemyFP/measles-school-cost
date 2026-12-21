@@ -239,3 +239,65 @@ def test_school_structure_inputs():
     assert p["mixing_weights"] == pytest.approx((0.6, 0.3, 0.1))
     well_mixed = abm_params(params, 85.0, {**ABM_SETTINGS_DEFAULT, "structure": "well_mixed"})
     assert tuple(well_mixed["mixing_weights"]) == (0.0, 0.0, 1.0)
+
+
+@pytest.mark.parametrize("days", [4.0, 5.0, 7.0])
+def test_contagious_days_set_time_at_school(days):
+    """The "contagious days at school" input moves detection (time at school
+    before staying home); R0 still refers to 5 days at school."""
+    from measles_abm import run_abm
+    params = {**copy.deepcopy(msp.DEFAULT_MSP_PARAMS), "infectious_period": days}
+    p = abm_params(params, 85.0, ABM_SETTINGS_DEFAULT)
+    assert p["beta_days"] == 5.0 and p["infectious_period"] == 8.0
+    assert p["detection_delay_days"] == pytest.approx(days - 4.0)
+    r = run_abm({**p, "population": 50, "vax_prop": 0.0, "R0": 0.0}, 2000, seed=1)
+    assert abs(r["first_detect_day"].mean() - days) < 0.1
+
+
+def test_more_days_at_school_more_cases():
+    from measles_abm import run_abm
+    means = []
+    for days in (4.0, 5.0, 7.0):
+        p = abm_params({**copy.deepcopy(msp.DEFAULT_MSP_PARAMS), "infectious_period": days}, 85.0,
+                       ABM_SETTINGS_DEFAULT)
+        r = run_abm(p, 500, seed=3)
+        means.append(np.mean(r["new_unvax"] + r["new_vax"]))
+    assert means[0] < means[1] < means[2]
+
+
+@pytest.mark.parametrize("algorithm", ["reference", "active", "group"])
+def test_quarantined_case_counts_as_sick_not_quarantined(algorithm):
+    """A quarantined student who becomes a case stops counting as quarantined
+    when detected (their days at home count as illness): in a school where
+    nearly every quarantined student falls ill, quarantine days per
+    quarantined student are below the 21-day quarantine (counting whole
+    quarantines, they would be 21 or more). Cases are detected about 15 days
+    into their quarantine (incubation, then 5 contagious days)."""
+    from measles_abm import run_abm
+    params = copy.deepcopy(msp.DEFAULT_MSP_PARAMS)
+    p = abm_params(params, 0.0, {**ABM_SETTINGS_DEFAULT, "quarantine": "school"})
+    p.update(population=60, vax_prop=0.0, R0=40.0, quarantine_effectiveness=0.0)
+    r = run_abm(p, 300, seed=2, algorithm=algorithm)
+    per_student = r["quarantine_days"].sum() / r["n_quarantined"].sum()
+    assert per_student < 0.9 * 21
+    assert np.all(r["quarantine_days"] >= -1e-9)
+
+
+def test_quarantine_days_agree_across_algorithms():
+    from measles_abm import run_abm
+    p = abm_params(copy.deepcopy(msp.DEFAULT_MSP_PARAMS), 85.0,
+                   {**ABM_SETTINGS_DEFAULT, "quarantine": "class"})
+    ref = run_abm(p, 2000, seed=5, algorithm="reference", parallel=True)["quarantine_days"].mean()
+    grp = run_abm(p, 2000, seed=5, algorithm="group", parallel=True)["quarantine_days"].mean()
+    assert abs(ref - grp) / ref < 0.08
+
+
+def test_vaccinated_count_is_whole_numbers():
+    from measles_abm import run_abm
+    p = abm_params(copy.deepcopy(msp.DEFAULT_MSP_PARAMS), 29.0, ABM_SETTINGS_DEFAULT)
+    # 29% of 100 is 29 vaccinated: with R0 = 0 nobody else is infected, and
+    # 100 - 29 - 1 unvaccinated students stay susceptible (checked via a
+    # high R0 instead: at most 71 unvaccinated cases including the index case)
+    r = run_abm({**p, "population": 100, "R0": 200.0, "vaccine_efficacy": 1.0,
+                 "quarantine": False, "isolation": False}, 20, seed=1)
+    assert r["new_unvax"].max() == 70

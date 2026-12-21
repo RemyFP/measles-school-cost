@@ -23,7 +23,7 @@ import dash_bootstrap_components as dbc
 from app_computation_functions import EMPTY_SPAGHETTI_PLOT_INFECTED_MA, dashboard_exceedance_prob_str, \
     scenario_curves_fig
 from app_selectors import comparison_rate_inputs
-from app_text import OUTCOMES, MONEY_OUTCOMES, STRATEGIES, DEFAULT_STRATEGY, capitalize, \
+from app_text import rate_too_high, OUTCOMES, MONEY_OUTCOMES, STRATEGIES, DEFAULT_STRATEGY, capitalize, \
     strategy_label, round_rate, rate_text, range_text, rounded_average, rounded_bound, bar_value
 from cost_model import COST_PARAM_SPECS, COST_DEFAULTS, MAX_COUNTERFACTUALS, \
     suggested_comparison_rates, summarize_scenario
@@ -309,7 +309,8 @@ def curves_section():
 
 
 CURVES_CAPTION = ("Each line is one of 20 simulated outbreaks (7-day averages of the number of infected "
-                  "students). The blue line is the one closest to the typical (median) outbreak size.")
+                  "students). Of the 20, the blue line is the one closest to the typical (median) "
+                  "outbreak size across all simulations.")
 
 
 def notes_section():
@@ -438,7 +439,8 @@ def quick_items(trigger, values: list, rows: dict, req, summary, strategies: lis
         strategies = strategies[:1]
     rates = [v for v, s in zip(values, rows["shown"]) if s]
     out = {}
-    for rate, _ in rate_row_states(summary["current_rate"], rates, [True] * len(rates)):
+    for rate, _ in rate_row_states(summary["current_rate"], rates, [True] * len(rates),
+                                   summary["population"], summary["I0"]):
         for strategy in strategies:
             group = strategy if summary["responses_modelled"] else None
             if rate is not None and find_item(summary, strategy, rate) is None:
@@ -503,14 +505,19 @@ def manage_comparison_rates(current, n_add, *args):
          {"request_id": (summary or {}).get("request_id"), "items": quick} if quick else dash.no_update]
 
 
-def rate_row_states(current: float, values: list, shown: list) -> list[tuple[float | None, str]]:
-    """(rate to display or None, message) for each comparison slot."""
+def rate_row_states(current: float, values: list, shown: list, population=None,
+                    I0=None) -> list[tuple[float | None, str]]:
+    """(rate to display or None, message) for each comparison slot. With the
+    school's enrollment and initial cases, rates that leave too few
+    unvaccinated students are rejected (as for the school's own rate)."""
     out, seen = [], {round_rate(current)}
     for v, s in zip(values, shown):
         if not s:
             out.append((None, ""))
         elif v is None or not 0 <= v <= 100:
             out.append((None, "Enter a rate from 0 to 100"))
+        elif rate_too_high(round_rate(v), population, I0):
+            out.append((None, rate_too_high(round_rate(v), population, I0)))
         elif round_rate(v) in seen:
             out.append((None, "This rate is already shown"))
         else:
@@ -548,7 +555,8 @@ def update_rates_graph(summary, outcome, strategy, school_strategy, rows, quick,
     if not summary or not summary["valid"]:
         return ["—", *tag, add_style, *row_styles, *bar_widths([None] * n), *["—"] * n]
     current, money = summary["current_rate"], outcome in MONEY_OUTCOMES
-    states = [(current, "")] + rate_row_states(current, values, shown)
+    states = [(current, "")] + rate_row_states(current, values, shown, summary["population"],
+                                                 summary["I0"])
     # scenarios simulated alone (quick_items) until the grid with them is there
     extra = quick["items"] if quick and quick["request_id"] == summary["request_id"] else {}
     group = strategy if summary["responses_modelled"] else None
@@ -592,7 +600,8 @@ def combined_graph(summary, outcomes: list[str], school_strategy: str, rows: dic
     modelled = valid and summary["responses_modelled"]
     current = summary["current_rate"] if valid else None
     pep_q = summary.get("pep_quarantine") if valid else None
-    states = [(current, "")] + (rate_row_states(current, values, shown) if valid else [(None, "")] * len(RATE_SLOTS))
+    states = [(current, "")] + (rate_row_states(current, values, shown, summary["population"], summary["I0"])
+                                 if valid else [(None, "")] * len(RATE_SLOTS))
     cells = {}
     for g in SCENARIO_GROUPS_ABM:
         hidden = valid and not modelled and g != O2_FIRST
@@ -707,6 +716,8 @@ def update_strategies_graph(summary, outcome, rate, strategy, req, vax_rate):
     items = [None] * len(groups)
     if not _valid_rate(rate):
         message = RATE_MESSAGE
+    elif valid and rate_too_high(round_rate(rate), summary["population"], summary["I0"]):
+        message = rate_too_high(round_rate(rate), summary["population"], summary["I0"]) + "."
     elif valid:
         rate = round_rate(rate)
         if summary["responses_modelled"]:
@@ -734,6 +745,8 @@ def scenario_view(summary, rate, strategy, req, vax_rate, school_strategy):
                if differs and _valid_rate(vax_rate) else None)
     if not summary or not summary["valid"] or not req or not req["valid"]:
         return None, *tag, ""
+    if rate_too_high(rate, summary["population"], summary["I0"]):
+        return None, *tag, rate_too_high(rate, summary["population"], summary["I0"]) + "."
     return simulate_request_scenario(req, strategy, rate), *tag, ""
 
 
@@ -753,9 +766,21 @@ def update_curves_graph(summary, rate, strategy, req, vax_rate, school_strategy)
      Output("explorer_size", "children"), Output("explorer_prob_title", "children"),
      Output("explorer_size_title", "children"), Output("explorer_tag_text", "children"),
      Output("explorer_tag", "style"), Output("explorer_message", "children")],
-    [Input("scenario_summary", "data"), Input("explorer_rate", "value"), Input("explorer_strategy", "value")],
-    [State("sim_request", "data"), State("vax_rate_selector", "value"),
-     State("strategy_selector", "value")])
+    [Input("explorer_trigger", "data"), State("scenario_summary", "data"), State("explorer_rate", "value"),
+     State("explorer_strategy", "value"), State("sim_request", "data"), State("vax_rate_selector", "value"),
+     State("strategy_selector", "value")], prevent_initial_call=True)
+def explorer_callback(trigger, *args):
+    return update_scenario_explorer(*args)
+
+
+# computed only while the details tab is shown (ui.explorer_gate)
+clientside_callback(
+    ClientsideFunction(namespace="ui", function_name="explorer_gate"),
+    Output("explorer_gate", "data"),
+    Input("scenario_summary", "data"), Input("tabs", "active_tab"), Input("explorer_rate", "value"),
+    Input("explorer_strategy", "value"))
+
+
 def update_scenario_explorer(summary, rate, strategy, req, vax_rate, school_strategy):
     """Scenario explorer of the details tab: statistics and curves of any
     vaccination rate and response."""

@@ -25,6 +25,7 @@ from dash import _callback
 
 import app_engines
 import app_main_tab as mt
+from app_text import rate_too_high
 from model_engines import is_cached, load_scenarios, save_scenarios, run_server_engine
 
 SAVED_SCENARIOS = Path(__file__).with_name("precomputed") / "default_scenarios.pkl"
@@ -104,7 +105,7 @@ def page_request(comps: dict, request_id: int = FIRST_REQUEST_ID) -> dict:
         if r is None or r == "" or not 0 <= r <= 100:
             continue
         rate = _js_round(10 * r) / 10
-        if rate not in rates:
+        if rate not in rates and not rate_too_high(rate, params["population"][0], params["I0"][0]):
             rates.append(rate)
     engine = value("engine_selector")
     pep_scope = value("pep_scope")

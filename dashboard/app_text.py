@@ -47,6 +47,25 @@ def round_rate(x: float) -> float:
     return math.floor(10 * x + 0.5) / 10
 
 
+def vaccinated_count(population: int, rate_pct: float) -> int:
+    """Number of vaccinated students in the simulations: the rate is used to
+    0.1% (round_rate), and the count rounded down, in whole numbers so that
+    29% of 100 is 29 (the model, measles_abm.run_abm, and the browser models
+    use floor(N x rate) the same way)."""
+    return population * int(math.floor(10 * rate_pct + 0.5)) // 1000
+
+
+def rate_too_high(rate_pct: float, population, I0) -> str:
+    """Message if a vaccination rate leaves fewer unvaccinated students than
+    the students infected at the start (they are unvaccinated), else ""."""
+    if not isinstance(population, int) or not isinstance(I0, int) or population < 1:
+        return ""
+    if population - vaccinated_count(population, rate_pct) >= I0:
+        return ""
+    return ("Too high: every student is vaccinated" if I0 == 1 else
+            f"Too high: fewer than {I0} unvaccinated students")
+
+
 def range_text(lo, hi) -> str:
     return f"{lo}" if lo == hi else f"{lo}–{hi}"
 

@@ -206,7 +206,7 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
     new_unvax = np.zeros(n_reps, np.int64)
     new_vax = np.zeros(n_reps, np.int64)
     n_detected = np.zeros(n_reps, np.int64)
-    quarantine_days = np.zeros(n_reps)      # student-days in quarantine
+    quarantine_days = np.zeros(n_reps)      # student-days in quarantine (until detected if ill)
     n_quarantined = np.zeros(n_reps, np.int64)  # students quarantined at least once
     n_pep = np.zeros(n_reps, np.int64)          # post-exposure MMR doses given
     first_detect = np.full(n_reps, -1.0)    # day of first / last detection
@@ -352,10 +352,12 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                     new_unvax[rep] += 1
 
             # quarantine bookkeeping (student-days excluded)
+            # (a quarantined student who becomes a detected case is home sick
+            # from then on: those days count as illness, not quarantine)
             if quarantine:
                 nq = 0
                 for a in range(N):
-                    if q_until[a] > step:
+                    if q_until[a] > step and not isolated[a]:
                         nq += 1
                 quarantine_days[rep] += nq * dt
 
@@ -371,7 +373,7 @@ def _simulate_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                 # finish remaining quarantine days analytically
                 if quarantine:
                     for a in range(N):
-                        if q_until[a] > step:
+                        if q_until[a] > step and not isolated[a]:
                             quarantine_days[rep] += (q_until[a] - step) * dt
                 break
 
@@ -564,6 +566,10 @@ def _simulate_fast_py(n_reps, seed, N, n_vax, I0, beta, rel_inf_vax, ve,
                     if (not isolated[a]) and step >= detect_at[a]:
                         isolated[a] = True
                         n_detected[rep] += 1
+                        # in quarantine: home sick from now on, so the rest of
+                        # the quarantine is not counted (illness days are)
+                        if q_until[a] > step:
+                            quarantine_days[rep] -= (q_until[a] - step) * dt
                         if first_detect[rep] < 0.0:
                             first_detect[rep] = step * dt
                         last_detect[rep] = step * dt
@@ -657,7 +663,9 @@ def run_abm(params: dict, n_reps: int, seed: int = 147125098488,
     dt = float(p["time_step_days"])
     steps_per_day = int(round(1.0 / dt))
     n_steps = 1 + int(p["sim_duration_days"] / dt)
-    n_vax = min(int(N * p["vax_prop"]), N - int(p["I0"]))
+    # floor(N x rate), with a margin for rates like 0.29 (29% of 100 is 29,
+    # not 28.999... -> 28); never more than leaves the index cases unvaccinated
+    n_vax = min(int(N * p["vax_prop"] + 1e-9), N - int(p["I0"]))
     class_id, grade_id, n_class, n_grade = build_school(
         N, int(p["n_grades"]), int(p["class_size"]))
     w = np.asarray(p["mixing_weights"], dtype=float)

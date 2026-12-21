@@ -1,4 +1,25 @@
 // Interface callbacks in the browser (registered with ClientsideFunction("ui", <name>)).
+// Parts of the Details tab are computed only while it is shown: changes made
+// on the main tab mark them out of date, and they are computed when the tab
+// is opened (the data they need is sent to the server only then). reset: new
+// results or response (one of resetIds triggered), so the table's default
+// columns are chosen again. Sets <key>_trigger.
+function detailsGate(key, tab, resetIds) {
+  window.__detailsGates = window.__detailsGates || {};
+  const g = window.__detailsGates[key] = window.__detailsGates[key] || { stale: false, reset: false, n: 0 };
+  const ids = window.dash_clientside.callback_context.triggered.map((t) => t.prop_id.split(".")[0]);
+  if (ids.some((i) => i !== "tabs")) g.stale = true;
+  if (ids.some((i) => resetIds.includes(i))) g.reset = true;
+  if (tab === "details" && g.stale) {
+    // set outside the callback graph: an output of the gate would make Dash
+    // call the server callback once when the page opens, sending it the data
+    window.dash_clientside.set_props(key + "_trigger", { data: { n: ++g.n, reset: g.reset } });
+    g.stale = false;
+    g.reset = false;
+  }
+  return window.dash_clientside.no_update;
+}
+
 window.dash_clientside = Object.assign({}, window.dash_clientside, {
   ui: {
     // Class of the results: "is-updating" until the summary of the latest request is there
@@ -41,6 +62,31 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
 
     // "See how this was calculated": the page's share link, opened in a new
     // tab on the details tab at the calculation (see open_link_tab)
+    // What the timing table (testing panel) needs from the results, so that
+    // the results are not sent back to the server for it
+    timing_info: function (res) {
+      if (!res || !res.valid) return null;
+      return { valid: true, engine: res.engine, timing: res.timing, quarantine_scope: res.quarantine_scope,
+               scenarios: res.scenarios.map((s) => ({ vax_rate_pct: s.vax_rate_pct, group: s.group,
+                                                      rate_index: s.rate_index })) };
+    },
+
+    // Details tab: table and figures (detailsGate)
+    details_gate: function (res, tab) {
+      return detailsGate("details", tab, ["", "sim_results", "strategy_selector"]);
+    },
+
+    // Scenario explorer (Details tab): same, from the summary and its own menus
+    explorer_gate: function (summary, tab) {
+      return detailsGate("explorer", tab, []);
+    },
+
+    // outbreak threshold in the Details text
+    threshold_text: function (threshold) {
+      const t = threshold === null || threshold === undefined ? window.dash_clientside.no_update : String(threshold);
+      return [t, t, t];
+    },
+
     calculation_link: function (url) {
       if (!url) return window.dash_clientside.no_update;
       return url + (url.includes("?") && !url.endsWith("?") ? "&" : "") + "tab=details#calculation";

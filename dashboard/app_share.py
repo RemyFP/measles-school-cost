@@ -71,7 +71,7 @@ FIELDS = {
     # epidemic settings
     "r0": ("R0_selector", number(12, 18)),
     "latent": ("latent_period_selector", number(7, 12)),
-    "infectious": ("infectious_period_selector", number(4, 9)),
+    "infectious": ("infectious_period_selector", number(4, 8)),
     "outbreak_size": ("threshold_selector", number(3, 25, integer=True)),
     "ve_infection": ("vaccine_efficacy_selector", number(99, 100)),
     "ve_spread": ("vaccinated_infectiousness_selector", number(75, 100)),

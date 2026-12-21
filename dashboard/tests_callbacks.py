@@ -32,20 +32,40 @@ too_many_I0 = {
     "population": [100],
 }
 
+# 90% of 10 leaves 1 unvaccinated student (1 - 0.9 is 0.0999... in floating point)
+small_school = {"I0": [1], "vax_prop": [0.9], "population": [10]}
+# 29% of 100: 29 vaccinated, so 71 unvaccinated
+rate_29 = {"I0": [71], "vax_prop": [0.29], "population": [100]}
+rate_29_too_many = {"I0": [72], "vax_prop": [0.29], "population": [100]}
+fractional_enrollment = {"I0": [1], "vax_prop": [0.85], "population": [500.5]}
+all_vaccinated = {"I0": [1], "vax_prop": [1], "population": [100]}
+
 warning_str = "Invalid inputs: The number of students infected at the start " \
               "cannot exceed the number of unvaccinated students. Please adjust."
+counts_str = "Invalid inputs: school enrollment and students infected " \
+             "at the start must be whole numbers of at least 1. Please adjust."
 
 INPUTS_FAIL = (False, warning_str)
+COUNTS_FAIL = (False, counts_str)
 INPUTS_PASS = (True, "")
 
 
 @pytest.mark.parametrize("test_input, expected_output",
-                         [(all_zero_params, INPUTS_PASS),
-                          (zero_I0_all_vax, INPUTS_PASS),
+                         [(all_zero_params, COUNTS_FAIL),
+                          (zero_I0_all_vax, COUNTS_FAIL),
+                          (fractional_enrollment, COUNTS_FAIL),
                           (just_enough_unvaccinated, INPUTS_PASS),
+                          (small_school, INPUTS_PASS),
+                          (rate_29, INPUTS_PASS),
+                          (rate_29_too_many, INPUTS_FAIL),
                           (too_many_I0, INPUTS_FAIL)])
 def test_check_inputs_validity(test_input, expected_output):
     assert check_inputs_validity(test_input) == expected_output
+
+
+def test_every_student_vaccinated():
+    valid, message = check_inputs_validity(all_vaccinated)
+    assert not valid and message.startswith("Every student is vaccinated")
 
 
 input_1 = {

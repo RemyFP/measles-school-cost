@@ -90,9 +90,12 @@ ABM_SCHOOL_BETA_MULTIPLIER = {"exponential": 1.22, "natural_history": 1.20}
 #   infectiousness) gamma, mean = dashboard incubation period (10.5 d),
 #   truncated to [5, 18] d; infectious 8 d on average (truncated to [6, 10]),
 #   rash at the mid-point, detection and isolation 1 day after rash onset.
-#   R0 keeps the dashboard definition: beta = R0 / dashboard infectious period
-#   (5 d = 4 d before rash + 1 d), so with isolation this matches the SEIR's
-#   R0 = 15; without isolation each case transmits for 8 days (R = 24).
+#   R0 is the number of infections a case causes in 5 contagious days at
+#   school (4 d before rash + 1 d): beta = R0 / R0_DAYS. The dashboard's
+#   "contagious days at school" input sets when cases are detected and sent
+#   home (detection delay after the rash, so its mean time at school is the
+#   input), so R grows about linearly with it: ~R0 x days / 5, up to ~R0 x 8 / 5
+#   when cases are never sent home before they stop being contagious.
 #   Gamma shapes: 98% of the untruncated distribution inside the bounds
 #   (incubation SD 3.0 d, infectious SD 1.0 d).
 ABM_PERIODS = {
@@ -105,6 +108,8 @@ ABM_PERIODS = {
                         "rash_fraction": 0.5, "detection_delay_days": 1.0,
                         "isolation_effectiveness": 1.0},
 }
+# Contagious days at school that R0 refers to (see natural_history above)
+R0_DAYS = 5.0
 ABM_QUARANTINE = {"none": None, "class": 0, "grade": 1, "school": 2}
 SCENARIO_GROUPS_ABM = ["none", "class", "grade", "school", "pep"]
 PEP_SETTING_KEYS = ("pep_scope", "pep_uptake", "pep_effectiveness", "pep_skip_quarantine")
@@ -183,6 +188,13 @@ def abm_params(params_dict: Mapping, vax_rate_pct: float, abm_settings: dict | N
     # school structure entered in the dashboard (epidemic parameters)
     if s["structure"] == "school":
         out.update(school_structure(params_dict))
+    # natural history: R0 refers to R0_DAYS days at school, and the dashboard
+    # "contagious days at school" sets the detection time (mean rash time
+    # rash_fraction x infectious period, then the delay)
+    if s["periods"] == "natural_history":
+        out["beta_days"] = R0_DAYS
+        out["detection_delay_days"] = p["infectious_period"] \
+            - periods["rash_fraction"] * periods["infectious_period"]
     # dashboard incubation period outside the truncation bounds: widen them
     if "incubation_min_days" in out:
         out["incubation_min_days"] = min(out["incubation_min_days"], 0.5 * p["incubation_period"])

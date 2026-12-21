@@ -171,7 +171,7 @@ NOT_INCLUDED = html.Section([
         html.Li("Spread to the wider community, including new cases brought back into the school."),
         html.Li("The additional cases, missed days, doctor visits and hospitalizations that follow from "
                 "that spread. More cases in the school lead to more spread outside it, so these totals "
-                "are a lower bound."),
+                "leave out part of an outbreak's burden."),
         html.Li("Deaths and long-term disability."),
         html.Li("Public health response costs (contact tracing, clinics), unless entered in the cost "
                 "settings, and immune globulin for contacts who cannot be vaccinated."),
@@ -183,12 +183,29 @@ CALCULATION = html.Section([
     html.Ul([
         html.Li("Each scenario is simulated 1000 times. Averages include simulations in which measles "
                 "does not spread."),
-        html.Li([html.B("School days missed: "), "days that sick students stay home, plus school days "
-                 "missed by quarantined students."]),
+        html.Li([html.B("School days missed: "), "days that sick students stay home (6.9 school days "
+                 "per case: 9.6 calendar days away from school or work, Thorrington et al. 2014, as used "
+                 "by Pike et al.), plus school days missed by quarantined students. Quarantine is counted "
+                 "in calendar days and converted to school days (5 out of 7). A quarantined student who "
+                 "becomes a case is counted as sick, not quarantined, from the day they are detected, so "
+                 "no day is counted twice."]),
         html.Li([html.B("Caregiver workdays missed: "), "those school days multiplied by the share of "
-                 "students who need a caregiver at home, which depends on the school type."]),
-        html.Li([html.B("Hospitalizations: "), "cases multiplied by the chance of hospitalization. "
-                 "Vaccination is assumed to protect fully against hospitalization."]),
+                 "students who need a caregiver at home, which depends on the school type. Following "
+                 "Pike et al., a sick student aged 14 or younger needs one caregiver, and quarantined "
+                 "children aged 9 or younger need one caregiver for every 3 children (siblings share a "
+                 "caregiver). For middle schools, the quarantine share is set to 0.125, halfway between "
+                 "elementary and high schools, because many 11 to 14 year olds are not left home alone "
+                 "for weeks (team decision)."]),
+        html.Li([html.B("Value of a caregiver's missed workday: "), "$280: earnings, fringe benefits "
+                 "and the value of household work for adults of parent age (Kim 2023, as in Pike et al. "
+                 "2026), in 2025 dollars. It applies to every caregiver who stays home, employed or not."]),
+        html.Li([html.B("Doctor visits: "), "0.8 per case (2025 New Mexico outbreak, Pike et al.), "
+                 "at $403 per visit (Pike et al.)."]),
+        html.Li([html.B("Hospitalizations: "), "cases multiplied by the chance of hospitalization: 7% "
+                 "of unvaccinated cases (team decision based on Public Health Agency of Canada 2025, "
+                 "Stein-Zamir et al. 2023 and Zucker et al. 2020), at $34,042 per stay (Pike et al.). "
+                 "Vaccination is assumed to protect fully against hospitalization (team assumption); "
+                 "the chance for vaccinated cases can be changed in the cost settings."]),
         html.Li([html.B("Value of a missed school day: "),
                  "current spending per pupil (US Census Bureau, Annual Survey of School System "
                  "Finances, fiscal year 2024) divided by a 180-day school year, for the chosen "

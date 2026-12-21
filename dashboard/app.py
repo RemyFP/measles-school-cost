@@ -27,7 +27,8 @@ from app_computation_functions import cost_results_table, cost_bar_fig, scenario
 from app_selectors import SELECTOR_DEFAULTS, comparison_rate_inputs
 from app_main_tab import O2_RATE_IDS, main_results, cost_params_from_inputs, sim_info, school_rate, \
     COST_INPUT_IDS, RATE_SLOTS
-from app_text import OUTCOMES, STRATEGIES, capitalize, strategy_label, rate_text
+from app_text import OUTCOMES, STRATEGIES, capitalize, strategy_label, rate_text, round_rate, \
+    vaccinated_count
 from app_share import share_config, link_ids, parse_link, link_tab, apply_values, components_by_id, \
     RATE_IDS
 from app_prerender import prerender, prepare_default
@@ -174,9 +175,11 @@ def create_params_from_selectors(params_dict,
         SELECTOR_DEFAULTS[
             'vaccinated_infectiousness_selector']
 
-    params_dict['population'] = [int(school_size)]
+    # counts that are not whole numbers are kept as entered, so that
+    # check_inputs_validity rejects them instead of rounding them silently
+    params_dict['population'] = [_whole(school_size)]
     params_dict['vax_prop'] = [0.01 * float(vax_rate_percent)]
-    params_dict['I0'] = [int(I0)]
+    params_dict['I0'] = [_whole(I0)]
     params_dict['R0'] = float(R0)
     params_dict['incubation_period'] = float(latent_period)
     params_dict['infectious_period'] = float(infectious_period)
@@ -199,6 +202,11 @@ def create_params_from_selectors(params_dict,
     return [params_dict]
 
 
+def _whole(x):
+    x = float(x)
+    return int(x) if x.is_integer() else x
+
+
 @callback(
     [Output('inputs_are_valid', 'data'),
      Output('warning_str', 'children')],
@@ -216,18 +224,21 @@ def check_inputs_validity(params_dict: dict) -> str:
     # Assuming single population -- again, single population / multiple population stuff
     #   is confusing here -- and the hardcoding could accidentally lead to mistakes in future
 
+    population, I0 = params_dict["population"][0], params_dict["I0"][0]
     if not 0 <= params_dict["vax_prop"][0] <= 1:
         warning_str = "Invalid inputs: vaccination rate must be between 0-100%."
         return False, warning_str
-    elif params_dict["I0"][0] < 0 or params_dict["population"][0] < 0:
+    elif not (isinstance(I0, int) and isinstance(population, int) and I0 >= 1 and population >= 1):
         warning_str = "Invalid inputs: school enrollment and students infected " \
-                      "at the start must be positive whole numbers. Please adjust."
+                      "at the start must be whole numbers of at least 1. Please adjust."
         return False, warning_str
-    elif params_dict["I0"][0] > 0 and int((1 - params_dict["vax_prop"][0]) * params_dict["population"][0]) == 0:
+    # same count of vaccinated students as the simulations (app_text.vaccinated_count)
+    n_unvax = population - vaccinated_count(population, round_rate(100 * params_dict["vax_prop"][0]))
+    if n_unvax == 0:
         return False, ("Every student is vaccinated at this rate. The simulation starts with an infected "
                        "unvaccinated student, so it cannot run. Enter a slightly lower vaccination rate "
                        "to see what could happen.")
-    elif params_dict["I0"][0] > int((1 - params_dict["vax_prop"][0]) * params_dict["population"][0]):
+    elif I0 > n_unvax:
         warning_str = "Invalid inputs: The number of students infected at the start " \
                       "cannot exceed the number of unvaccinated students. Please adjust."
         return False, warning_str
@@ -337,27 +348,61 @@ def adult_cases_note(base_summary: dict, threshold: int) -> html.Div:
     return html.Div(text, style={"margin-top": "0.4em"})
 
 
+# The Details tab is only computed while it is shown (ui.details_gate sets
+# details_trigger): results, school response and cost settings are sent then.
+clientside_callback(
+    ClientsideFunction(namespace="ui", function_name="details_gate"),
+    Output("details_gate", "data"),
+    [Input("sim_results", "data"), Input("tabs", "active_tab"), Input("strategy_selector", "value")] +
+    [Input(input_id, "value") for input_id in COST_INPUT_IDS.values()])
+
+DETAILS_OUTPUTS = [Output('cost_table', 'children'),
+                   Output('cost_notes', 'children'),
+                   Output('cost_bar_chart', 'figure'),
+                   Output('cost_box_chart', 'figure'),
+                   Output('outcome_box_chart', 'figure'),
+                   Output('cost_cols_shown', 'options'),
+                   Output('cost_cols_shown', 'value'),
+                   Output('cost_cols_added', 'options'),
+                   Output('cost_cols_added', 'value')]
+
+
 @callback(
-    [Output('cost_table', 'children'),
-     Output('cost_notes', 'children'),
-     Output('cost_bar_chart', 'figure'),
-     Output('cost_box_chart', 'figure'),
-     Output('outcome_box_chart', 'figure'),
-     Output('cost_cols_shown', 'options'),
-     Output('cost_cols_shown', 'value'),
-     Output('cost_cols_added', 'options'),
-     Output('cost_cols_added', 'value')],
-    [Input('sim_results', 'data'),
+    DETAILS_OUTPUTS,
+    [Input('details_trigger', 'data'),
      Input('cost_cols_shown', 'value'),
      Input('cost_cols_added', 'value'),
      Input('outcome_selector', 'value'),
-     Input('strategy_selector', 'value')] +
-    [Input(input_id, 'value') for input_id in COST_INPUT_IDS.values()] +
+     State('sim_results', 'data'),
+     State('strategy_selector', 'value')] +
+    [State(input_id, 'value') for input_id in COST_INPUT_IDS.values()] +
     [State('cost_cols_shown', 'options')],
+    prevent_initial_call=True,
 )
-def update_cost_results(res, shown, added, outcome, strategy, *args):
+def update_details_results(trigger, shown, added, outcome, res, strategy, *args):
+    """Details tab, when it is opened or its inputs change. Only what changed
+    is rebuilt: the columns change only the table, the outcome only its box
+    plot."""
+    if not trigger:                                 # the tab has not been opened yet
+        raise dash.exceptions.PreventUpdate
+    tid = dash.ctx.triggered_id
+    if tid == "outcome_selector":
+        part = "outcome"
+    elif tid in ("cost_cols_shown", "cost_cols_added"):
+        part = "table"
+    else:
+        part = "all"
+    return update_cost_results(res, shown, added, outcome, strategy, *args,
+                               reset=part == "all" and trigger.get("reset", False), part=part)
+
+
+def update_cost_results(res, shown, added, outcome, strategy, *args, reset=None, part="all"):
     """Arithmetic only (no simulation): changing a cost parameter, the shown
     columns or the outcome is instant.
+
+    reset: choose the default columns again (new results or response; by
+    default, from the callback trigger). part: "all", "table" (columns
+    changed: the figures are unchanged) or "outcome" (only its box plot).
 
     Table columns: the school's current situation (always), then by default
     the comparison vaccination rates (same response) and, for the ABM engines,
@@ -383,7 +428,12 @@ def update_cost_results(res, shown, added, outcome, strategy, *args):
                      for k in default_keys]
     added_options = [{"label": _column_label(s, pep_q).replace("\n", ", "), "value": k}
                      for k, s in by_key.items() if k not in default_keys]
-    if dash.ctx.triggered_id in (None, 'sim_results', 'strategy_selector'):
+    if reset is None:
+        reset = dash.ctx.triggered_id in (None, 'sim_results', 'strategy_selector')
+    if part == "outcome":
+        outcome_fig = _outcome_box(res, scen, base, pep_q, I0, cost_params, outcome)
+        return [dash.no_update] * 4 + [outcome_fig] + [dash.no_update] * 4
+    if reset:
         # new results: keep hiding the columns the user hid, show new defaults
         hidden = {o["value"] for o in (prev_options or [])} - set(shown or [])
         shown = [k for k in default_keys if k not in hidden]
@@ -404,17 +454,13 @@ def update_cost_results(res, shown, added, outcome, strategy, *args):
     else:
         model_note = ("The compartmental model does not simulate quarantine or vaccination after "
                       "exposure. Use an agent-based engine to compare them.")
+    if part == "table":
+        no = dash.no_update
+        return table, no, no, no, no, shown_options, no, added_options, no
     notes = [html.Div(model_note),
              adult_cases_note(summaries[0], threshold)]
 
-    # Figures: every scenario, ordered by group then vaccination rate
-    order = SCENARIO_GROUPS_ABM if base.get("group") is not None else [None]
-    fig_scen = sorted(scen, key=lambda s: (order.index(s.get("group")), s["rate_index"]))
-    groups = [strategy_label(s.get("group"), pep_q) for s in fig_scen]
-    rates = [f"{s['vax_rate_pct']:g}%" for s in fig_scen]
-    rate_idx = [s["rate_index"] for s in fig_scen]
-    per_sim = [compute_outbreak_costs(s["new_unvax"], s["new_vax"], I0, cost_params,
-                                      quarantine=sim_info(s)) for s in fig_scen]
+    fig_scen, groups, rates, rate_idx, per_sim = _figure_scenarios(scen, base, pep_q, I0, cost_params)
     fig_summaries = [{f"mean_{k}": float(np.mean(v)) for k, v in o.items()} for o in per_sim]
     bar = cost_bar_fig(fig_summaries, groups, rates)
     cost_box = scenario_box_fig([o["cost_total"] for o in per_sim], groups, rates, rate_idx,
@@ -424,6 +470,26 @@ def update_cost_results(res, shown, added, outcome, strategy, *args):
                                    capitalize(OUTCOMES[outcome]))
 
     return table, notes, bar, cost_box, outcome_box, shown_options, shown, added_options, added
+
+
+def _figure_scenarios(scen, base, pep_q, I0, cost_params):
+    """Figures: every scenario, ordered by group then vaccination rate, with
+    the costs of each simulation."""
+    order = SCENARIO_GROUPS_ABM if base.get("group") is not None else [None]
+    fig_scen = sorted(scen, key=lambda s: (order.index(s.get("group")), s["rate_index"]))
+    groups = [strategy_label(s.get("group"), pep_q) for s in fig_scen]
+    rates = [f"{s['vax_rate_pct']:g}%" for s in fig_scen]
+    rate_idx = [s["rate_index"] for s in fig_scen]
+    per_sim = [compute_outbreak_costs(s["new_unvax"], s["new_vax"], I0, cost_params,
+                                      quarantine=sim_info(s)) for s in fig_scen]
+    return fig_scen, groups, rates, rate_idx, per_sim
+
+
+def _outcome_box(res, scen, base, pep_q, I0, cost_params, outcome):
+    _, groups, rates, rate_idx, per_sim = _figure_scenarios(scen, base, pep_q, I0, cost_params)
+    outcome = outcome or "cases"
+    return scenario_box_fig([o[outcome] for o in per_sim], groups, rates, rate_idx,
+                            capitalize(OUTCOMES[outcome]))
 
 
 # School lookup: nothing is selected until the user chooses
@@ -699,6 +765,8 @@ _ui("release_grid", Output("grid_release", "data"), Input("g1_add", "style"),
     State("grid_pending", "data"), State("grid_rates", "data"), prevent_initial_call=True)
 _ui("go_to_details", Output("tabs", "active_tab"), Input("see_details", "n_clicks"), prevent_initial_call=True)
 _ui("calculation_link", Output("see_calculation", "href"), Input("share_url", "data"))
+_ui("threshold_text", [Output(f"threshold_text_{i}", "children") for i in (1, 2, 3)],
+    Input("threshold_selector", "value"))
 _ui("open_link_tab", Output("tabs", "active_tab", allow_duplicate=True), Input("url", "search"),
     prevent_initial_call="initial_duplicate")
 _ui("toggle_settings", [Output("settings_body", "className"), Output("edit_school", "children"),

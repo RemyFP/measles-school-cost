@@ -29,10 +29,15 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       window.__measlesT0 = performance.now();
       const base = 100 * params.vax_prop[0];
       const rates = [Math.round(10 * base) / 10];
+      // a rate that leaves fewer unvaccinated students than the initial cases
+      // is not run (as app_text.rate_too_high; the graphs show a message)
+      const N = params.population[0], I0 = params.I0[0];
+      const tooHigh = (rate) => Number.isInteger(N) && Number.isInteger(I0) && N >= 1
+        && N - Math.floor(N * Math.round(10 * rate) / 1000) < I0;
       cfRates.forEach((r) => {
         if (r === null || r === undefined || r === "" || isNaN(r) || r < 0 || r > 100) return;
         const rate = Math.round(10 * Number(r)) / 10;
-        if (!rates.includes(rate)) rates.push(rate);
+        if (!rates.includes(rate) && !tooHigh(rate)) rates.push(rate);
       });
       window.__measlesRequestId = (window.__measlesRequestId || 0) + 1;
       const req = {
@@ -92,6 +97,13 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
             pep_effectiveness: s.pep_effectiveness,
             pep_skip_quarantine: s.pep_skip_quarantine,
           });
+          // natural history: R0 refers to r0_days at school, and "contagious days
+          // at school" sets the detection time (as model_engines.abm_params)
+          if (s.periods === "natural_history") {
+            const per = config.abm_periods[s.periods];
+            common.beta_days = config.r0_days;
+            common.detection_delay_days = p.infectious_period - per.rash_fraction * per.infectious_period;
+          }
           // school structure entered in the dashboard (as model_engines.school_structure)
           if (s.structure === "school") {
             if (p.n_grades != null) common.n_grades = Math.round(p.n_grades);
