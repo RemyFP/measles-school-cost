@@ -245,7 +245,7 @@ def check_inputs_validity(params_dict: dict) -> str:
     elif not _school_structure_ok(params_dict):
         return False, ("Invalid inputs: number of grades and class size must be positive whole "
                        "numbers, and the mixing weights whole numbers that sum to 100%. "
-                       "Please adjust (Epidemic settings).")
+                       "Please adjust (Disease and transmission assumptions).")
     else:
         return True, ""
 
@@ -624,7 +624,7 @@ def default_settings(state, school_type) -> list:
 def show_custom_settings(state, school_type, *values):
     changed = [v is not None and v != d for v, d in zip(values, default_settings(state, school_type))]
     n_epi, n_pep = len(EPIDEMIC_DEFAULTS), len(PEP_DEFAULTS)
-    names = [name for name, flags in (("epidemic", changed[:n_epi]),
+    names = [name for name, flags in (("disease and transmission", changed[:n_epi]),
                                       ("vaccination after exposure", changed[n_epi:n_epi + n_pep]),
                                       ("cost", changed[n_epi + n_pep:])) if any(flags)]
     return {} if names else {"display": "none"}, f"Using custom settings: {', '.join(names)}. "
@@ -729,6 +729,8 @@ def page_for_link(search):
     rates = [values.get(i, {}).get("value", default) for i, default in zip(RATE_IDS, PAGE_RATES)]
     values["grid_rates"], values["grid_pending"] = {"data": rates}, {"data": list(rates)}
     values.update({o2: {"value": rate} for o2, rate in zip(O2_RATE_IDS, rates)})   # Option 2's copies
+    if "vax_rate_selector" in values:          # the box above the results (ui.sync_rate)
+        values["top_vax_rate"] = {"value": values["vax_rate_selector"]["value"]}
     if values.get("state_selector"):
         values["lookup_accordion"] = {"active_item": "lookup"}
     if link_tab(search) == "details":          # "See how this was calculated" (ui.open_link_tab)
@@ -756,8 +758,11 @@ def _ui(name, *args, **kwargs):
     clientside_callback(ClientsideFunction(namespace="ui", function_name=name), *args, **kwargs)
 
 
-_ui("show_tab", [Output("main_tab", "className"), Output("details_tab", "className")],
+_ui("show_tab", [Output("main_tab", "className"), Output("details_tab", "className"),
+                 Output("print_summary", "children"), Output("print_summary", "title")],
     Input("tabs", "active_tab"))
+_ui("sync_rate", [Output("vax_rate_selector", "value", allow_duplicate=True), Output("top_vax_rate", "value")],
+    Input("vax_rate_selector", "value"), Input("top_vax_rate", "value"), prevent_initial_call=True)
 _ui("show_option", [Output("option_1", "className"), Output("option_2", "className")],
     Input("graph_option", "value"))
 # after graph 1 is drawn with a new comparison rate, run the full grid (manage_comparison_rates)
@@ -776,6 +781,8 @@ _ui("build_link", [Output("share_url", "data"), Output("print_url", "children")]
     [Input(i, "value") for i in link_ids()] + [State("share_config", "data")])
 _ui("copy_link", Output("copy_status", "children"), Input("copy_link", "n_clicks"),
     State("share_url", "data"), prevent_initial_call=True)
+_ui("download_csv", Output("download_csv_status", "children"), Input("download_csv", "n_clicks"),
+    prevent_initial_call=True)
 _ui("print_summary", Output("print_date", "children"), Input("print_summary", "n_clicks"),
     prevent_initial_call=True)
 

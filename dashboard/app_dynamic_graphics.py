@@ -21,7 +21,7 @@ from app_computation_functions import EMPTY_COST_BAR_FIG, EMPTY_BOX_FIG, \
     EMPTY_SPAGHETTI_PLOT_INFECTED_MA
 from app_main_tab import CURVES_CAPTION, capitalized_outcomes, rate_input, select, differs_tag, \
     strategy_options
-from app_text import STRATEGIES, DEFAULT_STRATEGY
+from app_text import DEFAULT_STRATEGY
 from cost_model import COST_PARAM_SPECS, SCHOOL_TYPES, DEFAULT_SCHOOL_TYPE, CAREGIVER_RULES
 
 
@@ -62,7 +62,7 @@ def school_structure_inputs() -> html.Div:
 
 
 def epidemic_settings(quarantine_length) -> html.Div:
-    """Closed menu with the epidemic settings."""
+    """Closed menu with the disease and transmission assumptions."""
     pairs = [(R0_label, R0_selector), (latent_period_label, latent_period_selector),
              (infectious_period_label, infectious_period_selector),
              (threshold_selector_label, threshold_selector),
@@ -74,7 +74,7 @@ def epidemic_settings(quarantine_length) -> html.Div:
         children += [html.Div(label, className="mb-2"), html.Div(selector, className="mb-2")]
     children += [quarantine_length, school_structure_inputs()]
     return html.Div(dbc.Accordion(
-        [dbc.AccordionItem(html.Div(children), title="Epidemic settings ▾",
+        [dbc.AccordionItem(html.Div(children), title="Disease and transmission assumptions ▾",
                            style={"textAlign": "center"})],
         flush=True, always_open=False, active_item=[]))
 
@@ -109,12 +109,6 @@ def school_settings_panel(quarantine_length, testing_accordion=None) -> html.Div
                "Used to estimate how many caregivers stay home."),
         _field(school_size_label, school_size_selector),
         _field(I0_label, I0_selector),
-        _field(html.H4("Outbreak response", style=SELECTOR_LABEL_STYLE),
-               dcc.Dropdown(id="strategy_selector", value=DEFAULT_STRATEGY, clearable=False,
-                            searchable=False,
-                            options=[{"label": v, "value": k} for k, v in STRATEGIES.items()],
-                            optionHeight=40),
-               "Quarantine applies to unvaccinated students. Sick students always stay home."),
         html.Div(epidemic_settings(quarantine_length), className="settings-section"),
     ], id="settings_body", className="settings-body"), className="settings-panel no-print")
 
@@ -224,8 +218,13 @@ ALL_SIMS_CAPTION = ("Each box shows all simulations, including those in which me
                     "Dashed line: average.")
 
 
+def figure_block(children) -> html.Div:
+    """A figure with its title and captions: printed on one page."""
+    return html.Div(children, className="figure-block")
+
+
 def scenario_explorer() -> html.Section:
-    return html.Section([
+    return html.Section(figure_block([
         html.H2(["Explore a scenario: ", rate_input("explorer_rate", 85, "Vaccination rate (%)"),
                  " vaccinated, ", select("explorer_strategy", DEFAULT_STRATEGY, strategy_options(),
                                          "Outbreak response")],
@@ -241,32 +240,35 @@ def scenario_explorer() -> html.Section:
         html.P(CURVES_CAPTION, className="caption"),
         dcc.Graph(id="explorer_plot", figure=EMPTY_SPAGHETTI_PLOT_INFECTED_MA, responsive=True,
                   style={"height": "420px"}),
-    ])
+    ]))
 
 
 def cost_results_section() -> html.Section:
     return html.Section([
-        html.H2("Costs and other outcomes, for every scenario"),
-        html.P("In the graphs below, the percentages under the bars and boxes are vaccination rates: "
-               "your school's and the comparison rates of the first graph on the main tab. They are "
-               "grouped by outbreak response. Costs cover only the students of this school.",
-               className="caption"),
-        html.H3("Average cost, by type"),
-        html.P(PUBLIC_HEALTH_NOTE, className="note"),
-        dcc.Graph(id="cost_bar_chart", figure=EMPTY_COST_BAR_FIG),
-        html.H3("Total cost"),
-        html.P(ALL_SIMS_CAPTION, className="caption"),
-        dcc.Graph(id="cost_box_chart", figure=EMPTY_BOX_FIG),
-        html.H3("Other outcomes"),
-        html.Div([html.Span("Outcome:", className="me-2 fw-bold"),
-                  html.Div(dcc.Dropdown(id="outcome_selector", value="cases", clearable=False,
-                                        searchable=False,
-                                        options=[{"label": v, "value": k}
-                                                 for k, v in capitalized_outcomes().items()
-                                                 if k != "cost_total"]), className="wide-dropdown")],
-                   className="d-flex align-items-center flex-wrap"),
-        html.P(ALL_SIMS_CAPTION, className="caption"),
-        dcc.Graph(id="outcome_box_chart", figure=EMPTY_BOX_FIG),
+        figure_block([
+            html.H2("Costs and other outcomes, for every scenario"),
+            html.P("In the graphs below, the percentages under the bars and boxes are vaccination rates: "
+                   "your school's and the comparison rates of the first graph on the main tab. They are "
+                   "grouped by outbreak response. Costs cover only the students of this school.",
+                   className="caption"),
+            html.H3("Average cost, by type"),
+            html.P(PUBLIC_HEALTH_NOTE, className="note"),
+            dcc.Graph(id="cost_bar_chart", figure=EMPTY_COST_BAR_FIG)]),
+        figure_block([
+            html.H3("Total cost"),
+            html.P(ALL_SIMS_CAPTION, className="caption"),
+            dcc.Graph(id="cost_box_chart", figure=EMPTY_BOX_FIG)]),
+        figure_block([
+            html.H3("Other outcomes"),
+            html.Div([html.Span("Outcome:", className="me-2 fw-bold"),
+                      html.Div(dcc.Dropdown(id="outcome_selector", value="cases", clearable=False,
+                                            searchable=False,
+                                            options=[{"label": v, "value": k}
+                                                     for k, v in capitalized_outcomes().items()
+                                                     if k != "cost_total"]), className="wide-dropdown")],
+                       className="d-flex align-items-center flex-wrap"),
+            html.P(ALL_SIMS_CAPTION, className="caption"),
+            dcc.Graph(id="outcome_box_chart", figure=EMPTY_BOX_FIG)]),
 
         html.H3("Full comparison table"),
         html.P("In parentheses: 95% range over all simulations. Rows that mention new cases are 95% ranges "
@@ -281,13 +283,18 @@ def cost_results_section() -> html.Section:
                                             placeholder="Other simulated scenarios…"),
                                className="wide-dropdown")],
                      className="d-flex align-items-center flex-wrap mt-2"),
-        ], className="mb-3"),
+        ], className="mb-3 no-print"),
         html.Div(id="cost_table"),
+        html.P([html.Button("Download this table (CSV)", id="download_csv", className="link-button",
+                            n_clicks=0, title="Averages and ranges, unrounded, for a spreadsheet"),
+                html.Span(id="download_csv_status", role="status", className="ms-2")],
+               className="caption no-print"),
         html.Div(id="cost_notes", className="caption"),
     ])
 
 
 def details_results() -> html.Div:
-    return html.Div([scenario_explorer(), cost_results_section(), CALCULATION, NOT_INCLUDED,
+    return html.Div([html.H1("Details and assumptions: measles in your school", className="print-only"),
+                     scenario_explorer(), cost_results_section(), CALCULATION, NOT_INCLUDED,
                      html.Section([html.H2("Model and data sources"), methods_section()])],
                     className="details-results")

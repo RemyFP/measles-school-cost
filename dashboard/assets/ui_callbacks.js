@@ -44,7 +44,22 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
     show_tab: function (tab) {
       // graphs drawn in a hidden tab have no width: make them fit again
       setTimeout(() => window.dispatchEvent(new Event("resize")), 50);
-      return [tab === "details" ? "d-none" : "", tab === "details" ? "" : "d-none"];
+      // the print button prints the tab that is open
+      const details = tab === "details";
+      return [details ? "d-none" : "", details ? "" : "d-none",
+              details ? "Print this tab" : "Print summary",
+              details ? "Print the details and assumptions, or save them as a PDF"
+                      : "Print one page, or save it as a PDF"];
+    },
+
+    // The two boxes of the school's vaccination rate (settings panel and above the
+    // results) change together
+    sync_rate: function (panel, top) {
+      const no = window.dash_clientside.no_update;
+      const fromTop = window.dash_clientside.callback_context.triggered
+        .some((t) => t.prop_id === "top_vax_rate.value");
+      if (fromTop) return [top === panel ? no : top, no];
+      return [no, top === panel ? no : panel];
     },
 
     // Main tab: the two layouts of the comparison graphs (Option 1 / Option 2)
@@ -155,6 +170,28 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         window.prompt("Copy this link:", url);
         return "";
       }
+    },
+
+    // Details tab: the comparison table as a CSV file (built on the server with the
+    // table, see app_computation_functions.cost_results_table)
+    download_csv: function (n) {
+      const no = window.dash_clientside.no_update;
+      if (!n) return no;
+      const box = document.querySelector("#cost_table .cost-table-scroll");
+      if (!box || !box.dataset.csv) return "The table is not ready yet.";
+      const quote = (t) => '"' + t.replace(/"/g, '""') + '"';
+      const school = (document.getElementById("school_strip_text") || {}).innerText || "";
+      const date = new Date().toISOString().slice(0, 10);
+      const head = [quote(school.replace(/\s+/g, " ").trim()),
+                    quote("Downloaded on " + date + " from " + window.location.href), ""].join("\n");
+      const blob = new Blob(["\ufeff" + head + "\n" + box.dataset.csv], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "measles-school-scenarios-" + date + ".csv";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      return "";
     },
 
     print_summary: function (n) {

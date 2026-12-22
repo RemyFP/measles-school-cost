@@ -68,7 +68,7 @@ FIELDS = {
     "curves_response": ("ts_strategy", choice(STRATEGIES)),
     "explore_rate": ("explorer_rate", _pct),
     "explore_response": ("explorer_strategy", choice(STRATEGIES)),
-    # epidemic settings
+    # disease and transmission assumptions
     "r0": ("R0_selector", number(12, 18)),
     "latent": ("latent_period_selector", number(7, 12)),
     "infectious": ("infectious_period_selector", number(4, 8)),

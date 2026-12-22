@@ -1,3 +1,6 @@
+import csv
+import io
+
 import measles_single_population as msp
 import pandas as pd
 import numpy as np
@@ -169,65 +172,114 @@ def _range_str(rng, fmt) -> str:
     return "—" if rng is None else f"{fmt(rng[0])} – {fmt(rng[1])}"
 
 
+def cost_table_rows(summaries: list[dict], threshold: int) -> list[tuple]:
+    """Rows of the comparison table: (label, style, texts, raw, money).
+    style in {"", "bold", "subtotal", "indent", "section"} (section: heading,
+    no values). texts: one displayed value per scenario. raw: one (average,
+    low, high) per scenario, unrounded (None where it does not apply), for the
+    CSV download."""
+    base = summaries[0]
+    n0 = lambda x: f"{x:,.0f}"
+    n1 = lambda x: f"{x:,.1f}"
+    none3 = (None, None, None)
+
+    def mr(label, key, fmt_mean, fmt_range=None, style="", money=False):
+        """'mean (lb – ub)' for every scenario."""
+        fr = fmt_range or fmt_mean
+        return (label, style,
+                [f"{fmt_mean(s[f'mean_{key}'])} ({_range_str(s[f'range_{key}'], fr)})" for s in summaries],
+                [(s[f"mean_{key}"], *(s[f"range_{key}"] or (None, None))) for s in summaries], money)
+
+    def range_only(label, key, fmt, money=False):
+        return (label, "", [_range_str(s[key], fmt) for s in summaries],
+                [(None, *s[key]) if s[key] is not None else none3 for s in summaries], money)
+
+    def avoided(label, key, fmt, money=False):
+        diffs = [base[key] - s[key] for s in summaries[1:]]
+        return (label, "", ["—"] + [fmt(d) for d in diffs], [none3] + [(d, None, None) for d in diffs], money)
+
+    def any_positive(key):
+        return any(s[f"mean_{key}"] > 0 for s in summaries)
+
+    def section(label):
+        return (label, "section", None, None, False)
+
+    rows = [section("Health outcomes (students of this school)"),
+            (f"Chance of {threshold} or more new cases", "",
+             [_prob_str(s["prob_outbreak"]) for s in summaries],
+             [(s["prob_outbreak"], None, None) for s in summaries], False),
+            mr("Average cases", "cases", n1, n0, style="bold"),
+            range_only(f"Likely outbreak size, if {threshold} or more new cases", "cases_range_if_outbreak", n0),
+            avoided("Cases avoided, compared with your school now", "mean_cases", n1),
+            mr("Average doctor visits", "outpatient_visits", n1, n0),
+            mr("Average hospitalizations", "hospitalizations", n1),
+            mr("Students quarantined", "students_quarantined", n0)]
+    if any_positive("pep_doses"):
+        rows.append(mr("MMR doses given after exposure", "pep_doses", n0))
+
+    rows += [section("Days missed"),
+             mr("School days: sick students", "school_days_missed", n0, style="indent"),
+             mr("School days: quarantine", "quarantine_school_days_missed", n0, style="indent"),
+             mr("Total school days missed by students", "total_school_days_missed", n0, style="subtotal"),
+             mr("Caregiver workdays: sick students", "caregiver_work_days_lost", n0, style="indent"),
+             mr("Caregiver workdays: quarantine", "quarantine_caregiver_work_days_lost", n0, style="indent"),
+             mr("Total workdays missed by caregivers", "total_caregiver_work_days_lost", n0, style="subtotal"),
+             mr("All days missed (students and caregivers)", "all_days_lost", n0, style="bold")]
+
+    rows.append(section("Average costs"))
+    for cat, (cat_name, comps) in COST_CATEGORIES.items():
+        for key, name in comps.items():
+            if any_positive(key):
+                rows.append(mr(name, key, format_money, style="indent", money=True))
+        rows.append(mr(f"Subtotal: {cat_name.lower()}", f"cost_{cat}", format_money, style="subtotal",
+                       money=True))
+    rows += [
+        mr("Average total cost", "cost_total", format_money, style="bold", money=True),
+        range_only(f"Total cost, if {threshold} or more new cases", "cost_total_range_if_outbreak",
+                   format_money, money=True),
+        avoided("Cost avoided, compared with your school now", "mean_cost_total", format_money, money=True),
+    ]
+    return rows
+
+
+CSV_NOTE = ("Ranges: 95% of all simulations, including those in which measles does not spread. Rows that "
+            "mention new cases: among the simulations that reach that number. Chance: from 0 to 1.")
+
+
+def cost_results_csv(rows: list[tuple], scenario_labels: list[str]) -> str:
+    """The comparison table as CSV: for each scenario, its average and the
+    low and high ends of its range, unrounded (whole dollars for costs)."""
+    def number(x, money):
+        if x is None:
+            return ""
+        return f"{x:.0f}" if money else f"{x:.4g}" if abs(x) < 1 else f"{x:.2f}".rstrip("0").rstrip(".")
+
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    names = [lbl.replace("\n", ", ") for lbl in scenario_labels]
+    w.writerow(["Outcome"] + [f"{n}: {part}" for n in names for part in ("average", "low", "high")])
+    for label, style, _, raw, money in rows:
+        if style == "section":
+            w.writerow([label])
+        else:
+            w.writerow([label + (" ($)" if money else "")] +
+                       [number(x, money) for cell in raw for x in cell])
+    w.writerow([])
+    w.writerow([CSV_NOTE])
+    return out.getvalue()
+
+
 def cost_results_table(summaries: list[dict], scenario_labels: list[str],
                        threshold: int) -> html.Div:
     """
     summaries: output of cost_model.summarize_scenario, one per column, the
         first one being the school's current situation.
-    Rows in three sections (epidemic outcomes, days lost, monetary costs),
+    Rows in three sections (health outcomes, days lost, monetary costs),
     each with one bold line. Averages are followed by the 95% range
-    over all simulations.
+    over all simulations. The CSV of the table goes with it (data-csv, read
+    by ui.download_csv).
     """
-    base = summaries[0]
-    n0 = lambda x: f"{x:,.0f}"
-    n1 = lambda x: f"{x:,.1f}"
-
-    def mr(key, fmt_mean, fmt_range=None):
-        """'mean (lb – ub)' for every scenario."""
-        fr = fmt_range or fmt_mean
-        return [f"{fmt_mean(s[f'mean_{key}'])} ({_range_str(s[f'range_{key}'], fr)})"
-                for s in summaries]
-
-    def any_positive(key):
-        return any(s[f"mean_{key}"] > 0 for s in summaries)
-
-    # (label, values, style): style in {"", "bold", "subtotal", "indent", "section"}
-    rows = [("Health outcomes (students of this school)", None, "section"),
-            (f"Chance of {threshold} or more new cases",
-             [_prob_str(s["prob_outbreak"]) for s in summaries], ""),
-            ("Average cases", mr("cases", n1, n0), "bold"),
-            (f"Likely outbreak size, if {threshold} or more new cases",
-             [_range_str(s["cases_range_if_outbreak"], n0) for s in summaries], ""),
-            ("Cases avoided, compared with your school now", ["—"] + [n1(base["mean_cases"] - s["mean_cases"])
-                                                 for s in summaries[1:]], ""),
-            ("Average doctor visits", mr("outpatient_visits", n1, n0), ""),
-            ("Average hospitalizations", mr("hospitalizations", n1), ""),
-            ("Students quarantined", mr("students_quarantined", n0), "")]
-    if any_positive("pep_doses"):
-        rows.append(("MMR doses given after exposure", mr("pep_doses", n0), ""))
-
-    rows += [("Days missed", None, "section"),
-             ("School days: sick students", mr("school_days_missed", n0), "indent"),
-             ("School days: quarantine", mr("quarantine_school_days_missed", n0), "indent"),
-             ("Total school days missed by students", mr("total_school_days_missed", n0), "subtotal"),
-             ("Caregiver workdays: sick students", mr("caregiver_work_days_lost", n0), "indent"),
-             ("Caregiver workdays: quarantine", mr("quarantine_caregiver_work_days_lost", n0), "indent"),
-             ("Total workdays missed by caregivers", mr("total_caregiver_work_days_lost", n0), "subtotal"),
-             ("All days missed (students and caregivers)", mr("all_days_lost", n0), "bold")]
-
-    rows.append(("Average costs", None, "section"))
-    for cat, (cat_name, comps) in COST_CATEGORIES.items():
-        shown = [(k, name) for k, name in comps.items() if any_positive(k)]
-        for key, name in shown:
-            rows.append((name, mr(key, format_money), "indent"))
-        rows.append((f"Subtotal: {cat_name.lower()}", mr(f"cost_{cat}", format_money), "subtotal"))
-    rows += [
-        ("Average total cost", mr("cost_total", format_money), "bold"),
-        (f"Total cost, if {threshold} or more new cases",
-         [_range_str(s["cost_total_range_if_outbreak"], format_money) for s in summaries], ""),
-        ("Cost avoided, compared with your school now", ["—"] + [format_money(base["mean_cost_total"] - s["mean_cost_total"])
-                                            for s in summaries[1:]], ""),
-    ]
+    rows = cost_table_rows(summaries, threshold)
 
     def th(lbl):   # "line 1\nline 2" -> two lines; second line (quarantine) lighter
         first, _, second = lbl.partition("\n")
@@ -239,7 +291,7 @@ def cost_results_table(summaries: list[dict], scenario_labels: list[str],
                   "subtotal": {"fontStyle": "italic", "borderTop": "1px solid #999"},
                   "indent": {}, "": {}}
     body = []
-    for name, values, style in rows:
+    for name, style, values, _, _ in rows:
         if style == "section":
             body.append(html.Tr(html.Td(name, colSpan=len(summaries) + 1, style={
                 "fontWeight": "600", "fontSize": "14pt", "backgroundColor": "#e8eef3",
@@ -255,7 +307,8 @@ def cost_results_table(summaries: list[dict], scenario_labels: list[str],
                       style={"fontSize": "13pt", "fontFamily": "Sans-serif"})
     # Own scroll box (both directions) so the header row stays visible
     # (sticky, see .cost-table in styles.css) while scrolling the table.
-    return html.Div(table, className="cost-table-scroll")
+    return html.Div(table, className="cost-table-scroll",
+                    **{"data-csv": cost_results_csv(rows, scenario_labels)})
 
 
 def _multicat_x(groups: list[str], rates: list[str]) -> list[list[str]]:
@@ -321,8 +374,9 @@ X_AXIS_TITLE = "Percentages: vaccination rate. Below them: outbreak response"
 def _style_scenario_fig(fig: go.Figure, y_title: str, money: bool = False,
                         groups: list[str] | None = None) -> go.Figure:
     fig.update_layout(plot_bgcolor="white", height=470,
-                      margin=dict(l=0, r=0, t=10, b=0),
-                      legend=dict(orientation="h", y=-0.34, font=dict(size=13)),
+                      margin=dict(l=0, r=40, t=10, b=0),
+                      # legend above the plot: the slanted response names below can be long
+                      legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0, font=dict(size=13)),
                       yaxis=dict(title=y_title, tickprefix="$" if money else "",
                                  tickformat=",.0f", gridcolor="rgb(235,235,235)",
                                  rangemode="tozero",

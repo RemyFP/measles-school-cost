@@ -53,7 +53,7 @@
 .settings-panel .field br { display: none; }
 .settings-panel .field .Select-value, .settings-panel .field .Select-placeholder { text-align: center; padding-right: 30px !important; padding-left: 30px !important; }
 .settings-panel .field .VirtualizedSelectOption { justify-content: center; text-align: center; }
-.settings-panel button.accordion-button { width: 100%; height: auto; padding: .5rem; justify-content: center; font-size: 1.05rem !important; }
+.settings-panel button.accordion-button { width: 100%; height: auto; padding: .5rem; justify-content: center; font-size: 1.05rem !important; white-space: normal !important; }
 .settings-panel .accordion-body h4 { font-size: 1rem !important; font-weight: 600; }
 .settings-group { border-top: 1px solid #ccd2d6; padding-top: .8rem; }
 /* epidemic settings: a separate section of the school settings */
@@ -71,6 +71,7 @@
 .details-results > section:first-child { margin-top: .5rem; }
 /* lines between sections (graphs), and lighter ones between the parts of a details section */
 .main-results > section, .details-results > section + section { border-top: 2px solid #8a969f; margin-top: 2.2rem; padding-top: 1.4rem; }
+.main-results > section:first-of-type { border-top: 0; margin-top: 0; padding-top: .2rem; }
 .details-results section h3 { border-top: 1px solid #ccd2d6; margin-top: 1.8rem; padding-top: 1.1rem; }
 .updating-label { visibility: hidden; position: sticky; top: 8px; z-index: 5; width: max-content; margin-left: auto; height: 0; }
 .is-updating .updating-label { visibility: visible; font-weight: 600; color: #bf5700; }
@@ -90,6 +91,9 @@
 
 /* Graph titles with menus */
 .page h2.graph-title { font-size: 1.25rem; line-height: 2.1rem; }
+/* The school's choices above the headline numbers */
+.choices { font-size: 1.2rem; line-height: 2.2rem; margin-top: .3rem; }
+.choices + .caption { margin-bottom: .2rem; }
 .inline-control { display: inline; }
 /* field-sizing: menu as wide as the chosen option, where supported */
 .title-select { field-sizing: content; display: inline-block !important; width: auto !important; max-width: 100%; padding: .1rem 2rem .1rem .5rem !important;
@@ -164,19 +168,25 @@
     .navbar .page-tabs .nav-link { width: 100%; font-size: .95rem; padding: .5rem .5rem; }
 }
 
-/* Printed summary: one Letter page */
+/* Printed summary: one Letter page (main tab), or the details tab when it is open */
 @media print {
     @page { size: letter; margin: 11mm 14mm; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html { font-size: 11.5px; }
-    .no-print, .navbar, .credits, #details_tab, #g1_add, #o2_add_row, .remove-rate, .differs-tag button, .updating-label, #see_calculation { display: none !important; }
+    .no-print, .navbar, .credits, #g1_add, #o2_add_row, .remove-rate, .differs-tag button, .updating-label, #see_calculation { display: none !important; }
     .print-only { display: block; }
     .page { padding: 0; }
     .page h1 { font-size: 1.7rem; }
     .page section { margin-top: 1.1rem; }
     .main-results > section { padding-top: .5rem; border-top-width: 1px; }
-    #main_tab { display: block !important; }
-    #main_tab > .row > div { width: 100% !important; max-width: 100% !important; flex: 0 0 100% !important; }
+    #main_tab > .row > div, #details_tab > .row > div { width: 100% !important; max-width: 100% !important; flex: 0 0 100% !important; }
+    .details-results > section { break-inside: auto; }
+    .details-results h2, .details-results h3 { break-after: avoid; }
+    .details-results .dash-graph, .figure-block { break-inside: avoid; }
+    .cost-table-scroll { max-height: none !important; overflow: visible !important; }
+    .cost-table thead th { position: static !important; }
+    .cost-table { font-size: 10pt !important; }
+    .cost-table tr { break-inside: avoid; }
     .main-results { max-width: none; padding-top: .4rem; }
     .avoid-break { break-inside: avoid; }
     .headline-cards { grid-template-columns: 1fr 1.6fr; }

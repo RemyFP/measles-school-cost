@@ -36,9 +36,32 @@ def strategy_label(group: str | None, pep_quarantine: str | None = None) -> str:
     compartmental model, which does not simulate responses."""
     if group is None:
         return "No intervention"
-    if group == "pep" and pep_quarantine not in (None, "none"):
-        return f"{STRATEGIES['pep']}, {STRATEGIES[pep_quarantine].lower()}"
+    if group == "pep":
+        return f"{STRATEGIES['pep']}, " + \
+            ("no quarantine" if pep_quarantine in (None, "none") else STRATEGIES[pep_quarantine].lower())
     return STRATEGIES[group]
+
+
+PEP_SCOPES = {"class": "the classmates of the case", "grade": "the grade of the case",
+              "school": "the whole school"}
+PEP_QUARANTINES = {"class": "Unvaccinated classmates of the case", "grade": "Unvaccinated students of the case's grade",
+                   "school": "All unvaccinated students"}
+
+
+def pep_description(quarantine, scope, uptake, effectiveness, skip_quarantine) -> str:
+    """What the "vaccination after exposure" response assumes, from its
+    settings in the details tab (empty inputs: not described)."""
+    if scope not in PEP_SCOPES or uptake is None or effectiveness is None:
+        return ""
+    text = (f"Vaccination after exposure: each time a case is found, unvaccinated students in "
+            f"{PEP_SCOPES[scope]} are offered an MMR dose. {uptake:g}% accept, and the dose protects "
+            f"{effectiveness:g}% of those who accept. ")
+    if quarantine in PEP_QUARANTINES:
+        text += f"{PEP_QUARANTINES[quarantine]} are also quarantined" + \
+            (", except those who accept a dose. " if skip_quarantine else ". ")
+    else:
+        text += "Nobody is quarantined. "
+    return text + "Sick students stay home. These assumptions can be changed in Details & assumptions."
 
 
 def round_rate(x: float) -> float:

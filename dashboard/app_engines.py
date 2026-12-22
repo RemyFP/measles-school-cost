@@ -107,7 +107,7 @@ def engine_testing_accordion() -> html.Div:
 
 
 def quarantine_length_input() -> html.Div:
-    """Quarantine length, with the epidemic settings of the main tab."""
+    """Quarantine length, with the disease and transmission assumptions of the main tab."""
     return html.Div([
         html.H4("Quarantine length (days)", style={**SELECTOR_LABEL_STYLE, "margin-top": "0.8em"}),
         html.H3("How long unvaccinated students stay home after a case is found.",

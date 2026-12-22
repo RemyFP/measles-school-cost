@@ -90,7 +90,7 @@ def methods_section():
             html.A("The dashboard uses a stochastic agent-based model of one school. It follows each enrolled "
                    "student individually, day by day (in steps of 6 hours), and includes random chance, so the "
                    "same school can have very different outbreaks. Unless stated otherwise, the values below "
-                   "are the defaults, which can be changed under Epidemic settings (main tab) and in the cost "
+                   "are the defaults, which can be changed under Disease and transmission assumptions (main tab) and in the cost "
                    "settings (this tab)."),
             html.Ul([
                 html.Li([html.B("Who is modelled. "),
@@ -116,7 +116,7 @@ def methods_section():
                          "infects 15 others on average (R", html.Sub("0"), ") during the 5 days that they "
                          "are contagious at school before staying home. This is an average: some cases infect "
                          "many more students and others none. If the contagious days at school are changed "
-                         "(Epidemic settings), each case infects proportionally more or fewer (about R",
+                         "(Disease and transmission assumptions), each case infects proportionally more or fewer (about R",
                          html.Sub("0"), " × days ÷ 5), up to about R", html.Sub("0"), " × 8 ÷ 5 when cases "
                          "stay at school until they stop being contagious (about 8 days)."]),
                 html.Li([html.B("Vaccination. "),
@@ -127,7 +127,7 @@ def methods_section():
                 html.Li([html.B("Isolation of cases. "),
                          "Every case is detected 1 day after their rash appears (about 5 days after becoming "
                          "contagious), and stays home from then on: they no longer infect other students. "
-                         "The contagious days at school (Epidemic settings) move this day earlier or later. This applies under every outbreak response, "
+                         "The contagious days at school (Disease and transmission assumptions) move this day earlier or later. This applies under every outbreak response, "
                          "including no intervention."]),
                 html.Li([html.B("Quarantine. "),
                          "When a case is detected, unvaccinated students who are not known to have had measles "
@@ -191,7 +191,7 @@ def methods_section():
             html.Ul("", style={"margin-bottom": "1em"}),
             html.A("CHANCE AND SIZE OF AN OUTBREAK: ", style={"fontWeight": "bold", "fontSize": "16px"}),
             html.A(["These values come from 1000 simulations that include random chance. The definition of an outbreak, ", html.I([html.Span("10", id="threshold_text_1"), " or more new cases"]), html.A(" (10 by default), can be changed under ")]),
-            html.I("Epidemic settings"),
+            html.I("Disease and transmission assumptions"),
             html.A("."),
             html.Ul([
                 html.Li([html.I("Chance of an outbreak"), html.A([

@@ -258,6 +258,7 @@ def test_link_restores_inputs():
     assert (get("state_selector"), get("county_selector"), get("school_selector")) == \
         ("Texas", "Hill", "Abbott ISD (Kindergarten)")
     assert (get("school_size_selector"), get("vax_rate_selector"), get("g2_rate")) == (300, 88, 75)
+    assert get("top_vax_rate") == 88                    # the box above the results shows the same rate
     assert (get("graph_option"), get("o2_outcome_b")) == ("2", "cases")
     # graphs follow the school, and automatic costs its state and type, unless in the link
     assert (get("ts_rate"), get("ts_strategy"), get("g1_strategy")) == (88, "grade", "grade")
@@ -433,3 +434,71 @@ def test_results_sent_to_the_browser_leave_out_the_curves():
     out = browser_results(_sim_results("abm_numba"))
     assert all(k not in s for s in out["scenarios"] for k in NOT_SENT_TO_BROWSER)
     assert all("new_unvax" in s and "quarantine_days" in s for s in out["scenarios"])
+
+
+# Feedback round: choices above the results, warnings, vaccination after exposure, CSV
+#####################################################################################
+
+def _g1(summary, strategy, school_strategy):
+    rows = {"shown": [True, True, False, False, False], "edited": [False] * 5}
+    out = mt.update_rates_graph(summary, "cases", strategy, school_strategy, rows, None, 90, 95, None, None, None)
+    return {"label": out[0], "tag": out[1], "tag_style": out[2]}
+
+
+def _text(component) -> str:
+    if isinstance(component, (list, tuple)):
+        return "".join(_text(c) for c in component)
+    if hasattr(component, "children"):
+        return _text(component.children)
+    return "" if component is None else str(component)
+
+
+def test_warnings_say_what_differs_from_the_choices_above(summary, req):
+    same = _g1(summary, "none", "none")
+    assert same["tag_style"] == {"display": "none"} and "Your school" in _text(same["label"])
+    other = _g1(summary, "grade", "none")
+    assert other["tag"] == "The graph shows: grade quarantined, which is different from the choices " \
+        "above for your school. "
+    assert "Your school" not in _text(other["label"]) and "85%" in _text(other["label"])
+    assert _g2(summary, req, 90)["tag"] == "The graph shows: 90% vaccinated, which is different from " \
+        "the choices above for your school. "
+    curves = mt.update_curves_graph(summary, 90, "grade", req, 85, "none")
+    assert curves[1].startswith("The graph shows: 90% vaccinated, grade quarantined, which is different")
+
+
+def test_vaccination_after_exposure_says_what_it_assumes():
+    assert app_text.strategy_label("pep", "none") == "Vaccination after exposure, no quarantine"
+    assert app_text.strategy_label("pep", "class") == "Vaccination after exposure, classmates quarantined"
+    text = app_text.pep_description("none", "school", 50, 83, True)
+    assert "the whole school" in text and "50% accept" in text and "83%" in text
+    assert "Nobody is quarantined" in text
+    text = app_text.pep_description("grade", "class", 60, 90, True)
+    assert "quarantined, except those who accept a dose" in text
+    assert app_text.pep_description("none", "school", None, 83, True) == ""
+    top, g2, o2 = mt.describe_pep("none", "none", "school", 50, 83, ["on"])
+    assert top == "" and g2 == o2 != ""                  # above the results only when it is chosen
+    assert mt.describe_pep("pep", "none", "school", 50, 83, ["on"])[0] == g2
+
+
+def test_comparison_table_csv_has_unrounded_values(res):
+    import csv
+    import io
+    from app_computation_functions import cost_results_table
+    from cost_model import summarize_scenario
+    scen = res["scenarios"][:2]
+    summaries = [summarize_scenario(s["new_unvax"], s["new_vax"], 1, 10, dict(COST_DEFAULTS),
+                                    quarantine=mt.sim_info(s)) for s in scen]
+    table = cost_results_table(summaries, ["Your school now: 85% vaccinated\nNo intervention", "B"], 10)
+    rows = list(csv.reader(io.StringIO(table.to_plotly_json()["props"]["data-csv"])))
+    assert rows[0][:4] == ["Outcome", "Your school now: 85% vaccinated, No intervention: average",
+                           "Your school now: 85% vaccinated, No intervention: low",
+                           "Your school now: 85% vaccinated, No intervention: high"]
+    by_label = {r[0]: r for r in rows if r}
+    total = by_label["Average total cost ($)"]
+    assert float(total[1]) == pytest.approx(summaries[0]["mean_cost_total"], abs=0.5)
+    assert float(total[4]) == pytest.approx(summaries[1]["mean_cost_total"], abs=0.5)
+    cases = by_label["Average cases"]
+    assert float(cases[1]) == pytest.approx(summaries[0]["mean_cases"], rel=1e-3)
+    assert [float(x) for x in cases[2:4]] == pytest.approx(summaries[0]["range_cases"], rel=1e-3)
+    assert by_label["Days missed"] == ["Days missed"]   # section headings
+    assert "Ranges:" in rows[-1][0]

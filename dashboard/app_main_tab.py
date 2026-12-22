@@ -22,8 +22,8 @@ import dash_bootstrap_components as dbc
 
 from app_computation_functions import EMPTY_SPAGHETTI_PLOT_INFECTED_MA, dashboard_exceedance_prob_str, \
     scenario_curves_fig
-from app_selectors import comparison_rate_inputs
-from app_text import rate_too_high, OUTCOMES, MONEY_OUTCOMES, STRATEGIES, DEFAULT_STRATEGY, capitalize, \
+from app_selectors import comparison_rate_inputs, vaccination_rate_selector
+from app_text import rate_too_high, pep_description, OUTCOMES, MONEY_OUTCOMES, STRATEGIES, DEFAULT_STRATEGY, capitalize, \
     strategy_label, round_rate, rate_text, range_text, rounded_average, rounded_bound, bar_value
 from cost_model import COST_PARAM_SPECS, COST_DEFAULTS, MAX_COUNTERFACTUALS, \
     suggested_comparison_rates, summarize_scenario
@@ -144,6 +144,21 @@ def differs_tag(id):
                     id=id, className="differs-tag", style={"display": "none"}, role="status")
 
 
+def choices_section():
+    """The school's vaccination rate (kept equal to the one of the settings
+    panel, ui.sync_rate) and outbreak response, right above the results they
+    give, so that they stay in view while the graphs below are changed."""
+    return html.Div([
+        html.Div(["With ", rate_input("top_vax_rate", vaccination_rate_selector.value, "Vaccination rate of your school (%)"),
+                 " of students vaccinated and this outbreak response: ",
+                 select("strategy_selector", DEFAULT_STRATEGY, strategy_options(), "Outbreak response")],
+                 className="choices"),
+        html.P("Quarantine applies to unvaccinated students. Sick students always stay home.",
+               className="caption"),
+        html.P(id="pep_note_top", className="caption"),
+    ])
+
+
 def headline_section():
     return html.Div([
         html.Div([html.Div("Chance of an outbreak", className="card-title"),
@@ -158,7 +173,7 @@ def headline_section():
 
 def table_section():
     return html.Section([
-        html.H2("What could happen in your school?"),
+        html.H2("Average outcomes with measles cases in your school"),
         html.P(id="table_caption", className="caption"),
         html.Div(id="summary_table"),
         html.P(["Two students missing one day each count as two school days. ",
@@ -181,7 +196,7 @@ def _bar_row(prefix, k, label, extra=None):
 
 
 def rates_graph_section():
-    rows = [_bar_row("g1", 0, [html.B(id="g1_current_rate"), " Your school"])]
+    rows = [_bar_row("g1", 0, html.Span(id="g1_current_rate"))]
     for k, inp in zip(RATE_SLOTS, comparison_rate_inputs):
         rows.append(_bar_row("g1", k, [
             html.Span([_label("Comparison vaccination rate (%)", inp), "%"], className="text-nowrap"),
@@ -217,11 +232,14 @@ def strategies_graph_section():
         html.P("Quarantine can greatly reduce cases, but it also keeps healthy students home, so "
                "compare both columns. In every option, including no intervention, sick students stay "
                "home.", className="caption"),
+        html.P(id="g2_pep_note", className="caption"),
     ], className="avoid-break")
 
 
 GRAPH_OPTIONS = {"1": "Option 1", "2": "Option 2"}
 GRAPH_OPTIONS_INTRO = "Two ways of showing the comparisons, for feedback:"
+GRAPH_OPTIONS_NOTE = ("For feedback: Option 1 uses the outbreak response chosen above. Option 2 shows every "
+                      "response and marks the chosen one.")
 
 
 O2_RATE_IDS = [f"o2_rate_{k}" for k in RATE_SLOTS]   # Option 2's copies of the comparison rates
@@ -277,6 +295,7 @@ def combined_graph_section():
                "other groups follow. They are the same rates as in Option 1.", className="caption"),
         html.P("Quarantine can greatly reduce cases, but it also keeps healthy students home. In every "
                "option, including no intervention, sick students stay home.", className="caption"),
+        html.P(id="o2_pep_note", className="caption"),
     ], className="avoid-break")
 
 
@@ -289,6 +308,7 @@ def graph_options_section():
                                  inputClassName="btn-check", labelClassName="option-tab",
                                  labelCheckedClassName="active")],
                  className="option-switch no-print"),
+        html.P(GRAPH_OPTIONS_NOTE, className="caption no-print"),
         html.Div([rates_graph_section(), strategies_graph_section()], id="option_1", className="graph-option"),
         html.Div(combined_graph_section(), id="option_2", className="graph-option d-none"),
     ], className="graph-options")
@@ -337,8 +357,20 @@ def main_results():
     return html.Div([
         html.Div("Updating", className="updating-label", role="status"),
         html.H1("What a measles outbreak could mean for your school", className="print-only"),
-        headline_section(), table_section(), graph_options_section(),
+        html.Section([html.H2("What could happen in your school"), choices_section(), headline_section()],
+                     className="avoid-break"),
+        table_section(), graph_options_section(),
         curves_section(), notes_section()], id="main_results")
+
+
+# What "vaccination after exposure" assumes (its settings are in the details tab)
+@callback(
+    [Output("pep_note_top", "children"), Output("g2_pep_note", "children"), Output("o2_pep_note", "children")],
+    [Input("strategy_selector", "value"), Input("abm_quarantine", "value"), Input("pep_scope", "value"),
+     Input("pep_uptake", "value"), Input("pep_effectiveness", "value"), Input("pep_skip_quarantine", "value")])
+def describe_pep(strategy, quarantine, scope, uptake, effectiveness, skip):
+    text = pep_description(quarantine, scope, uptake, effectiveness, bool(skip))
+    return text if strategy == "pep" else "", text, text
 
 
 # Headline numbers and table
@@ -535,6 +567,10 @@ def _tag(text: str | None):
     return (text or "", {} if text else {"display": "none"})
 
 
+def differs_text(shown: str, where: str = "the choices above for your school") -> str:
+    return f"The graph shows: {shown}, which is different from {where}. "
+
+
 @callback(
     [Output("g1_current_rate", "children"), Output("g1_tag_text", "children"),
      Output("g1_tag", "style"), Output("g1_add", "style")] +
@@ -548,12 +584,12 @@ def update_rates_graph(summary, outcome, strategy, school_strategy, rows, quick,
     shown = rows["shown"]
     row_styles = [{} if s else {"display": "none"} for s in shown]
     add_style = {"display": "none"} if all(shown) else {}
-    tag = _tag(None if strategy == school_strategy else
-               f"This graph shows: {STRATEGIES[strategy].lower()}. "
-               f"Your school: {STRATEGIES[school_strategy].lower()}. ")
+    differs = strategy != school_strategy
+    tag = _tag(differs_text(STRATEGIES[strategy].lower()) if differs else None)
     n = len(RATE_SLOTS) + 1
     if not summary or not summary["valid"]:
-        return ["—", *tag, add_style, *row_styles, *bar_widths([None] * n), *["—"] * n]
+        return [_school_rate_label("—", differs), *tag, add_style, *row_styles, *bar_widths([None] * n),
+                *["—"] * n]
     current, money = summary["current_rate"], outcome in MONEY_OUTCOMES
     states = [(current, "")] + rate_row_states(current, values, shown, summary["population"],
                                                  summary["I0"])
@@ -566,7 +602,14 @@ def update_rates_graph(summary, outcome, strategy, school_strategy, rows, quick,
     texts = [html.Span(msg, className="field-message") if msg else
              bar_value(m, money) if m is not None else "Updating" if r is not None else ""
              for (r, msg), m in zip(states, means)]
-    return [rate_text(current), *tag, add_style, *row_styles, *bar_widths(means), *texts]
+    return [_school_rate_label(rate_text(current), differs), *tag, add_style, *row_styles, *bar_widths(means),
+            *texts]
+
+
+def _school_rate_label(rate: str, differs: bool):
+    """The school's rate in graph 1, marked as the school's only while the
+    graph shows the school's outbreak response."""
+    return [html.B(rate), "" if differs else " Your school"]
 
 
 def _o2_outputs() -> list[tuple[str, str]]:
@@ -710,8 +753,7 @@ def update_strategies_graph(summary, outcome, rate, strategy, req, vax_rate):
     labels = [[html.B(strategy_label(g, pep_q)), "" if differs else " Your school"] if g == strategy
               else strategy_label(g, pep_q) for g in groups]
     classes = ["bar-row highlighted" if g == strategy else "bar-row" for g in groups]
-    tag = _tag(f"This graph shows {rate_text(round_rate(rate))}. Your school: "
-               f"{rate_text(school_rate(vax_rate))}. " if differs else None)
+    tag = _tag(differs_text(f"{rate_text(round_rate(rate))} vaccinated") if differs else None)
     message = ""
     items = [None] * len(groups)
     if not _valid_rate(rate):
@@ -733,15 +775,15 @@ def update_strategies_graph(summary, outcome, rate, strategy, req, vax_rate):
             *[bar_value(i["mean"]["cases"]) if i else "—" for i in items]]
 
 
-def scenario_view(summary, rate, strategy, req, vax_rate, school_strategy):
+def scenario_view(summary, rate, strategy, req, vax_rate, school_strategy,
+                  where="the choices above for your school"):
     """(scenario or None, tag text and style, message) of a graph with its own
     vaccination rate and response: the outbreak curves and the scenario explorer."""
     if not _valid_rate(rate):
         return None, *_tag(None), RATE_MESSAGE
     rate = round_rate(rate)
     differs = strategy != school_strategy or (_valid_rate(vax_rate) and rate != school_rate(vax_rate))
-    tag = _tag(f"This graph shows {rate_text(rate)} vaccinated, {STRATEGIES[strategy].lower()}. "
-               f"Your school: {rate_text(school_rate(vax_rate))}, {STRATEGIES[school_strategy].lower()}. "
+    tag = _tag(differs_text(f"{rate_text(rate)} vaccinated, {STRATEGIES[strategy].lower()}", where)
                if differs and _valid_rate(vax_rate) else None)
     if not summary or not summary["valid"] or not req or not req["valid"]:
         return None, *tag, ""
@@ -784,7 +826,8 @@ clientside_callback(
 def update_scenario_explorer(summary, rate, strategy, req, vax_rate, school_strategy):
     """Scenario explorer of the details tab: statistics and curves of any
     vaccination rate and response."""
-    sc, *rest = scenario_view(summary, rate, strategy, req, vax_rate, school_strategy)
+    sc, *rest = scenario_view(summary, rate, strategy, req, vax_rate, school_strategy,
+                              "your school's settings (top of the page)")
     if sc is None:
         return EMPTY_SPAGHETTI_PLOT_INFECTED_MA, "—", "—", "", "", *rest
     I0, threshold = summary["I0"], summary["threshold"]
